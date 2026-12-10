@@ -1,0 +1,54 @@
+module Kernel.Str
+
+// Strings in kernel memory are a run of bytes that ends with a 0, at an address. These are the few functions the
+// file system and the system calls need.
+
+import Kernel.Heap as Heap
+import Kernel.Hw as Hw
+
+fn Len(s: I64) -> I64 {
+    mut n: I64 = 0
+    while (Hw.Rd8(s + n) != 0) {
+        n += 1
+    }
+    n
+}
+
+// Whether the two strings are the same.
+fn Eq(a: I64, b: I64) -> Bool {
+    mut i: I64 = 0
+    while (Hw.Rd8(a + i) == Hw.Rd8(b + i)) {
+        if (Hw.Rd8(a + i) == 0) { return true }
+        i += 1
+    }
+    false
+}
+
+// Whether the string at `a` is the same as a literal.
+fn EqLit(a: I64, lit: String) -> Bool {
+    mut i: I64 = 0
+    while (i < lit.Len()) {
+        if (Hw.Rd8(a + i) != lit.ByteAt(i).ToI64()) { return false }
+        i += 1
+    }
+    Hw.Rd8(a + lit.Len()) == 0
+}
+
+// A copy of a literal in the heap, with the 0 at the end.
+fn FromLit(lit: String) -> I64 {
+    let a: I64 = Heap.Alloc(lit.Len() + 1)
+    mut i: I64 = 0
+    while (i < lit.Len()) {
+        Hw.Wr8(a + i, lit.ByteAt(i).ToI64())
+        i += 1
+    }
+    a
+}
+
+// A copy of n bytes at `src`, with the 0 at the end.
+fn Dup(src: I64, n: I64) -> I64 {
+    let a: I64 = Heap.Alloc(n + 1)
+    Hw.Copy(a, src, n)
+    a
+}
+
