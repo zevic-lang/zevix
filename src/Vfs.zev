@@ -1,0 +1,286 @@
+module Kernel.Vfs
+
+// The virtual file system. The tree of directories and files is in memory (a tmpfs): the root is filled from the
+// initial ramdisk at boot, /dev has the devices, and everything else can be written. A node is a file, a directory
+// or a device; a directory keeps its children in a list.
+
+import Kernel.Heap as Heap
+import Kernel.Hw as Hw
+import Kernel.Serial as Serial
+import Kernel.State as State
+import Kernel.Str as Str
+import Zevic.Unsafe
+
+let KFile: I64 = 1
+let KDir: I64 = 2
+let KChar: I64 = 3
+let KPipe: I64 = 4
+
+let NodeBytes: I64 = 128
+
+struct Node {
+    mut Kind: I64 = 0
+    mut Ino: I64 = 0
+    mut Mode: I64 = 0
+    mut Size: I64 = 0
+    mut Data: I64 = 0 // a file: where its bytes are in the heap
+    mut Cap: I64 = 0 // a file: how many bytes the buffer holds
+    mut Parent: I64 = 0
+    mut Name: I64 = 0
+    mut Child: I64 = 0 // a directory: the first entry
+    mut Sibling: I64 = 0 // the next entry of the same directory
+    mut Dev: I64 = 0 // a device: which one
+    mut Refs: I64 = 0 // how many open files point here
+    mut Mtime: I64 = 0
+}
+
+fn At(addr: I64) -> *Node {
+    unsafe { Unsafe.At<Node>(addr.ToU64Wrap()) }
+}
+
+fn Root() -> I64 {
+    unsafe {
+        (*State.K()).Root
+    }
+}
+
+// A node that is in no directory yet. `name` is copied.
+fn NewNode(kind: I64, name: I64, mode: I64) -> I64 {
+    unsafe {
+        let a: I64 = Heap.Alloc(NodeBytes)
+        if (a == 0) { return 0 }
+        let n: *Node = At(a)
+        (*n).Kind = kind
+        (*State.K()).NextIno += 1
+        (*n).Ino = (*State.K()).NextIno
+        (*n).Mode = mode
+        (*n).Name = Str.Dup(name, Str.Len(name))
+        a
+    }
+}
+
+// Puts a node in a directory (at the end of its list).
+fn Link(dir: I64, a: I64) {
+    unsafe {
+        let n: *Node = At(a)
+        (*n).Parent = dir
+        (*n).Sibling = 0
+        let d: *Node = At(dir)
+        if ((*d).Child == 0) {
+            (*d).Child = a
+            return
+        }
+        mut last: I64 = (*d).Child
+        while ((*At(last)).Sibling != 0) {
+            last = (*At(last)).Sibling
+        }
+        (*At(last)).Sibling = a
+    }
+}
+
+// Takes a node out of its directory.
+fn Unlink(a: I64) {
+    unsafe {
+        let n: *Node = At(a)
+        let d: *Node = At((*n).Parent)
+        if ((*d).Child == a) {
+            (*d).Child = (*n).Sibling
+        } else {
+            mut c: I64 = (*d).Child
+            while (c != 0 && (*At(c)).Sibling != a) {
+                c = (*At(c)).Sibling
+            }
+            if (c != 0) { (*At(c)).Sibling = (*n).Sibling }
+        }
+        (*n).Parent = 0
+        (*n).Sibling = 0
+    }
+}
+
+// Frees a node that nobody uses (a file's bytes too).
+fn Destroy(a: I64) {
+    unsafe {
+        let n: *Node = At(a)
+        Heap.Free((*n).Data)
+        Heap.Free((*n).Name)
+        Heap.Free(a)
+    }
+}
+
+// The entry of a directory with this name, or 0.
+fn Child(dir: I64, name: I64) -> I64 {
+    unsafe {
+        mut c: I64 = (*At(dir)).Child
+        while (c != 0) {
+            if (Str.Eq((*At(c)).Name, name)) { return c }
+            c = (*At(c)).Sibling
+        }
+        0
+    }
+}
+
+fn Init() {
+    unsafe {
+        (*State.K()).NextIno = 1
+        let name: I64 = Str.FromLit("/")
+        let r: I64 = NewNode(KDir, name, 0x1ED)
+        Heap.Free(name)
+        (*At(r)).Parent = r
+        (*State.K()).Root = r
+    }
+}
+
+// Makes a directory in `dir`. Returns the node, or 0 when the name exists.
+fn Mkdir(dir: I64, name: I64, mode: I64) -> I64 {
+    if (Child(dir, name) != 0) { return 0 }
+    let a: I64 = NewNode(KDir, name, mode)
+    if (a == 0) { return 0 }
+    Link(dir, a)
+    a
+}
+
+// Makes an empty file in `dir`. Returns the node, or 0.
+fn Create(dir: I64, name: I64, mode: I64) -> I64 {
+    if (Child(dir, name) != 0) { return 0 }
+    let a: I64 = NewNode(KFile, name, mode)
+    if (a == 0) { return 0 }
+    Link(dir, a)
+    a
+}
+
+// A device node: dev says which one.
+fn Mknod(dir: I64, name: I64, dev: I64, mode: I64) -> I64 {
+    unsafe {
+        if (Child(dir, name) != 0) { return 0 }
+        let a: I64 = NewNode(KChar, name, mode)
+        if (a == 0) { return 0 }
+        (*At(a)).Dev = dev
+        Link(dir, a)
+        a
+    }
+}
+
+// The next piece of a path: the bytes from `pos` up to a "/" or the end, copied to `out` (up to 255 bytes, 0 at
+// the end). Returns the position after the piece and its slash, or -1 when there are no more pieces.
+fn nextPiece(path: I64, pos: I64, out: I64) -> I64 {
+    mut p: I64 = pos
+    while (Hw.Rd8(path + p) == 47) {
+        p += 1
+    }
+    if (Hw.Rd8(path + p) == 0) { return -1 }
+    mut n: I64 = 0
+    while (Hw.Rd8(path + p) != 0 && Hw.Rd8(path + p) != 47) {
+        if (n < 255) {
+            Hw.Wr8(out + n, Hw.Rd8(path + p))
+            n += 1
+        }
+        p += 1
+    }
+    Hw.Wr8(out + n, 0)
+    p
+}
+
+// Looks a path up. A path that starts with "/" begins at the root, any other at `cwd`. With `parent` set, it stops
+// before the last piece: it returns the directory, and the piece is in `last` (a buffer of 256 bytes).
+// Returns the node, or 0 (-1 when something in the middle is not a directory).
+fn Lookup(cwd: I64, path: I64, parent: Bool, last: I64) -> I64 {
+    unsafe {
+        mut dir: I64 = cwd
+        if (Hw.Rd8(path) == 47) { dir = Root() }
+        let piece: I64 = Heap.Alloc(256)
+        mut pos: I64 = 0
+        mut result: I64 = dir
+        mut done: Bool = false
+        while (!done) {
+            let next: I64 = nextPiece(path, pos, piece)
+            if (next < 0) {
+                done = true
+            } else {
+                pos = next
+                // is this the last piece?
+                mut after: I64 = pos
+                while (Hw.Rd8(path + after) == 47) {
+                    after += 1
+                }
+                let isLast: Bool = Hw.Rd8(path + after) == 0
+                if (isLast && parent) {
+                    if ((*At(dir)).Kind != KDir) {
+                        Heap.Free(piece)
+                        return -1
+                    }
+                    Hw.Copy(last, piece, Str.Len(piece) + 1)
+                    Heap.Free(piece)
+                    return dir
+                }
+                if ((*At(dir)).Kind != KDir) {
+                    Heap.Free(piece)
+                    return -1
+                }
+                if (Str.EqLit(piece, ".")) {
+                    result = dir
+                } else if (Str.EqLit(piece, "..")) {
+                    dir = (*At(dir)).Parent
+                    result = dir
+                } else {
+                    let c: I64 = Child(dir, piece)
+                    if (c == 0) {
+                        Heap.Free(piece)
+                        return 0
+                    }
+                    dir = c
+                    result = c
+                }
+            }
+        }
+        Heap.Free(piece)
+        if (parent) {
+            // a path with no pieces ("/" or ""): there is no name
+            Hw.Wr8(last, 0)
+            return result
+        }
+        result
+    }
+}
+
+// ---- the bytes of a file ----
+// Reads up to `len` bytes from `pos` into the kernel buffer `buf`. Returns how many.
+fn ReadFile(a: I64, pos: I64, buf: I64, len: I64) -> I64 {
+    unsafe {
+        let n: *Node = At(a)
+        if (pos >= (*n).Size) { return 0 }
+        mut count: I64 = len
+        if (pos + count > (*n).Size) { count = (*n).Size - pos }
+        Hw.Copy(buf, (*n).Data + pos, count)
+        count
+    }
+}
+
+// Writes `len` bytes from the kernel buffer at `pos` (the file grows). Returns how many, or -1 when memory is full.
+fn WriteFile(a: I64, pos: I64, buf: I64, len: I64) -> I64 {
+    unsafe {
+        let n: *Node = At(a)
+        let need: I64 = pos + len
+        if (need > (*n).Cap) {
+            mut cap: I64 = (*n).Cap * 2
+            if (cap < need) { cap = need }
+            if (cap < 64) { cap = 64 }
+            let data: I64 = Heap.Alloc(cap)
+            if (data == 0) { return -1 }
+            Hw.Copy(data, (*n).Data, (*n).Size)
+            Heap.Free((*n).Data)
+            (*n).Data = data
+            (*n).Cap = cap
+        }
+        // a gap between the end of the file and `pos` reads as zeros (the buffer was zeroed)
+        Hw.Copy((*n).Data + pos, buf, len)
+        if (need > (*n).Size) { (*n).Size = need }
+        len
+    }
+}
+
+fn Truncate(a: I64) {
+    unsafe {
+        let n: *Node = At(a)
+        (*n).Size = 0
+    }
+}
