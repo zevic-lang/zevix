@@ -1,0 +1,88 @@
+module Kernel.Uaccess
+
+// Memory of the running user process, seen from the kernel: every access goes through the page tables of the
+// process, so a bad address is an error and not a fault.
+
+import Kernel.Heap as Heap
+import Kernel.Hw as Hw
+import Kernel.Pmm as Pmm
+import Kernel.Proc as Proc
+import Kernel.Sched as Sched
+import Kernel.Vmm as Vmm
+
+fn space() -> I64 {
+    unsafe {
+        (*Proc.At(Sched.Current())).Space
+    }
+}
+
+// User memory to the kernel.
+fn CopyFrom(dst: I64, src: I64, len: I64) -> Bool {
+    let sp: I64 = space()
+    mut done: I64 = 0
+    while (done < len) {
+        let phys: I64 = Vmm.Translate(sp, src + done)
+        if (phys < 0) { return false }
+        mut n: I64 = 4096 - ((src + done) & 4095)
+        if (n > len - done) { n = len - done }
+        Hw.Copy(dst + done, Pmm.Virt(phys), n)
+        done += n
+    }
+    true
+}
+
+// The kernel to user memory.
+fn CopyTo(dst: I64, src: I64, len: I64) -> Bool {
+    let sp: I64 = space()
+    mut done: I64 = 0
+    while (done < len) {
+        let phys: I64 = Vmm.Translate(sp, dst + done)
+        if (phys < 0) { return false }
+        mut n: I64 = 4096 - ((dst + done) & 4095)
+        if (n > len - done) { n = len - done }
+        Hw.Copy(Pmm.Virt(phys), src + done, n)
+        done += n
+    }
+    true
+}
+
+// A string that ends with 0, from user memory to the kernel (at most max-1 bytes). Returns the length, or -1.
+fn StrFrom(dst: I64, src: I64, max: I64) -> I64 {
+    let sp: I64 = space()
+    mut i: I64 = 0
+    while (i < max - 1) {
+        let phys: I64 = Vmm.Translate(sp, src + i)
+        if (phys < 0) { return -1 }
+        let c: I64 = Hw.Rd8(Pmm.Virt(phys))
+        Hw.Wr8(dst + i, c)
+        if (c == 0) { return i }
+        i += 1
+    }
+    Hw.Wr8(dst + i, 0)
+    -1
+}
+
+// A value of 8 or 4 bytes to user memory.
+fn Put64(dst: I64, v: I64) -> Bool {
+    let t: I64 = Heap.Alloc(8)
+    Hw.Wr64(t, v)
+    let ok: Bool = CopyTo(dst, t, 8)
+    Heap.Free(t)
+    ok
+}
+
+fn Put32(dst: I64, v: I64) -> Bool {
+    let t: I64 = Heap.Alloc(8)
+    Hw.Wr32(t, v)
+    let ok: Bool = CopyTo(dst, t, 4)
+    Heap.Free(t)
+    ok
+}
+
+fn Get64(src: I64) -> I64 {
+    let t: I64 = Heap.Alloc(8)
+    mut v: I64 = 0
+    if (CopyFrom(t, src, 8)) { v = Hw.Rd64(t) }
+    Heap.Free(t)
+    v
+}
