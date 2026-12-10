@@ -1,0 +1,10 @@
+module Hello
+
+import User.Sys as Sys
+
+export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+    Sys.Print(1, "hello from a program of Zevix, pid ")
+    Sys.PrintDec(1, Sys.Getpid())
+    Sys.Print(1, "\n")
+    0.ToCLongLong()
+}
