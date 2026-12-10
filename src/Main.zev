@@ -3,8 +3,10 @@ module Kernel
 // Zevix: a UNIX-like operating system for x86_64, started by Limine.
 
 import Kernel.Hw as Hw
+import Kernel.Heap as Heap
 import Kernel.Pmm as Pmm
 import Kernel.Serial as Serial
+import Kernel.Vmm as Vmm
 
 // A check of the language failed (an overflow, an index out of bounds, a division by zero).
 export "C" fn zevic_panic(msg: *U8, len: CLongLong, file: *U8, line: CInt) {
@@ -32,5 +34,26 @@ export "C" fn kmain() {
     Serial.Print(" ")
     Serial.PrintHex(c)
     Serial.Println(if (a == c && a != b && a != 0) { "  ok" } else { "  WRONG" })
+    Vmm.Init()
+    Heap.Init()
+    let x: I64 = Heap.Alloc(100)
+    let y: I64 = Heap.Alloc(5000)
+    Hw.Wr64(x, 12345)
+    Hw.Wr64(y + 4990, 777)
+    Heap.Free(x)
+    let z: I64 = Heap.Alloc(64)
+    Serial.Print("heap: ")
+    Serial.PrintHex(x)
+    Serial.Print(" ")
+    Serial.PrintHex(y)
+    Serial.Print(" ")
+    Serial.PrintHex(z)
+    Serial.Println(if (x == z && Hw.Rd64(y + 4990) == 777 && Hw.Rd64(z) == 0) { "  ok" } else { "  WRONG" })
+    let sp: I64 = Vmm.NewSpace()
+    let page: I64 = Pmm.Alloc()
+    Vmm.MapPage(sp, 0x400000, page, Vmm.Write | Vmm.User)
+    Serial.Print("vmm: ")
+    Serial.Println(if (Vmm.Translate(sp, 0x400123) == page + 0x123 && Vmm.Translate(sp, 0x500000) == -1) { "ok" } else { "WRONG" })
+    Vmm.Destroy(sp)
     Hw.Halt()
 }
