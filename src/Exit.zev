@@ -1,0 +1,35 @@
+module Kernel.Exit
+
+// Ending a process: its files are closed and its memory goes back (the entry stays as a zombie until the parent
+// waits for it). A process ends by itself (exit), by a fault, or by a signal from another process.
+
+import Kernel.File as File
+import Kernel.Proc as Proc
+import Kernel.Sched as Sched
+import Kernel.State as State
+import Kernel.Vmm as Vmm
+
+// The running process ends. The caller then schedules.
+fn Current(code: I64) {
+    File.CloseAll(Sched.Current())
+    Sched.Exit(code)
+}
+
+// Another process ends: a signal that is fatal.
+fn Kill(pid: I64, code: I64) {
+    unsafe {
+        let a: I64 = Sched.Find(pid)
+        if (a == 0) { return }
+        let p: *Proc.Proc = Proc.At(a)
+        if ((*p).State == Proc.Zombie || a == (*State.K()).Idle || a == Sched.Current()) { return }
+        File.CloseAll(a)
+        (*p).ExitCode = code
+        (*p).State = Proc.Zombie
+        let space: I64 = (*p).Space
+        if (space != (*State.K()).KernelCr3) {
+            (*p).Space = (*State.K()).KernelCr3
+            Vmm.Destroy(space)
+        }
+        Sched.Wake(0 - (*p).Ppid)
+    }
+}

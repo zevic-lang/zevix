@@ -5,6 +5,7 @@ module Kernel.Tty
 
 import Kernel.Heap as Heap
 import Kernel.Hw as Hw
+import Kernel.Exit as Exit
 import Kernel.Sched as Sched
 import Kernel.Serial as Serial
 import Kernel.State as State
@@ -97,7 +98,7 @@ fn Input(c0: I64) {
             Put(67)
             Put(10)
             (*State.K()).TtyLineLen = 0
-            if ((*State.K()).FgPid > 1) { Sched.Kill((*State.K()).FgPid, 130) }
+            if ((*State.K()).FgPid > 1) { Exit.Kill((*State.K()).FgPid, 1002) }
             return
         }
         if (c == 4) {
