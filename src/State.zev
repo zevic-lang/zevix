@@ -1,0 +1,22 @@
+module Kernel.State
+
+// The state of the kernel. Zevic has no global variables that change, so everything the kernel keeps lives in
+// one struct in .bss (see native/boot.S), and every module reaches it through K().
+
+import Kernel.Hw as Hw
+import Zevic.Unsafe
+
+struct Kernel {
+    // the loader
+    mut Hhdm: I64 = 0 // the virtual address where all physical memory is mapped
+
+    // physical memory (Pmm)
+    mut PmmBitmap: I64 = 0 // virtual address of the bitmap: a set bit is a page in use
+    mut PmmPages: I64 = 0 // pages that the bitmap covers
+    mut PmmFree: I64 = 0
+    mut PmmHint: I64 = 0 // where the next search starts
+}
+
+fn K() -> *Kernel {
+    unsafe { Unsafe.At<Kernel>(Hw.Response(Hw.ZvKernelState()).ToU64Wrap()) }
+}
