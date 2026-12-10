@@ -1,0 +1,162 @@
+module Kernel.Vmm
+
+// Virtual memory: the four-level page tables of x86_64. The loader's tables stay the kernel's: the upper half
+// of every address space is a copy of their entries, so the kernel is mapped the same everywhere. The lower
+// half belongs to a process.
+
+import Kernel.Hw as Hw
+import Kernel.Pmm as Pmm
+import Kernel.Serial as Serial
+import Kernel.State as State
+
+let Present: I64 = 1
+let Write: I64 = 2
+let User: I64 = 4
+let NoExec: I64 = -9223372036854775807 - 1 // bit 63
+let AddrMask: I64 = 0x000FFFFFFFFFF000
+let HeapSlot: I64 = 288 // the PML4 entry of the kernel heap
+
+fn entryAddr(table: I64, index: I64) -> I64 {
+    Pmm.Virt(table) + index * 8
+}
+
+fn Index(virt: I64, level: I64) -> I64 {
+    Hw.Shr(virt, 12 + 9 * level) & 511
+}
+
+fn Init() {
+    unsafe {
+        (*State.K()).KernelCr3 = Hw.Cr3() & AddrMask
+        // the entry of the heap exists before any address space is copied, so all of them share it
+        let e: I64 = entryAddr((*State.K()).KernelCr3, HeapSlot)
+        if (Hw.Rd64(e) == 0) {
+            Hw.Wr64(e, Pmm.Alloc() | Present | Write)
+        }
+    }
+}
+
+// A new address space: empty below, the kernel above. Returns the physical address of its top table.
+fn NewSpace() -> I64 {
+    unsafe {
+        let t: I64 = Pmm.Alloc()
+        if (t == 0) { return 0 }
+        mut i: I64 = 256
+        while (i < 512) {
+            Hw.Wr64(entryAddr(t, i), Hw.Rd64(entryAddr((*State.K()).KernelCr3, i)))
+            i += 1
+        }
+        t
+    }
+}
+
+// The next table down from an entry; made when it is missing and `make` is set. Returns 0 if there is none.
+fn walk(table: I64, index: I64, make: Bool, user: Bool) -> I64 {
+    let e: I64 = entryAddr(table, index)
+    let v: I64 = Hw.Rd64(e)
+    if ((v & Present) != 0) {
+        if (user && (v & User) == 0) { Hw.Wr64(e, v | User) }
+        return v & AddrMask
+    }
+    if (!make) { return 0 }
+    let n: I64 = Pmm.Alloc()
+    if (n == 0) { return 0 }
+    Hw.Wr64(e, n | Present | Write | (if (user) { User } else { 0 }))
+    n
+}
+
+// Maps one page. flags: Write, User, NoExec. Returns false when memory is full.
+fn MapPage(space: I64, virt: I64, phys: I64, flags: I64) -> Bool {
+    let user: Bool = (flags & User) != 0
+    let l3: I64 = walk(space, Index(virt, 3), true, user)
+    if (l3 == 0) { return false }
+    let l2: I64 = walk(l3, Index(virt, 2), true, user)
+    if (l2 == 0) { return false }
+    let l1: I64 = walk(l2, Index(virt, 1), true, user)
+    if (l1 == 0) { return false }
+    Hw.Wr64(entryAddr(l1, Index(virt, 0)), (phys & AddrMask) | flags | Present)
+    Hw.Invlpg(virt)
+    true
+}
+
+// The entry of a page, or 0.
+fn Lookup(space: I64, virt: I64) -> I64 {
+    let l3: I64 = walk(space, Index(virt, 3), false, false)
+    if (l3 == 0) { return 0 }
+    let l2: I64 = walk(l3, Index(virt, 2), false, false)
+    if (l2 == 0) { return 0 }
+    // a huge page (2 MiB): the loader maps the direct map this way
+    let e2: I64 = Hw.Rd64(entryAddr(l3, Index(virt, 2)))
+    if ((e2 & 128) != 0) { return e2 }
+    let l1: I64 = walk(l2, Index(virt, 1), false, false)
+    if (l1 == 0) { return 0 }
+    let e1: I64 = Hw.Rd64(entryAddr(l2, Index(virt, 1)))
+    if ((e1 & 128) != 0) { return e1 }
+    let e: I64 = Hw.Rd64(entryAddr(l1, Index(virt, 0)))
+    if ((e & Present) == 0) { return 0 }
+    e
+}
+
+// The physical address that a virtual one is mapped to, or -1.
+fn Translate(space: I64, virt: I64) -> I64 {
+    let e: I64 = Lookup(space, virt)
+    if (e == 0) { return -1 }
+    (e & AddrMask) + (virt & 4095)
+}
+
+// Unmaps a page and gives the frame back when `free` is set.
+fn Unmap(space: I64, virt: I64, free: Bool) {
+    let l3: I64 = walk(space, Index(virt, 3), false, false)
+    if (l3 == 0) { return }
+    let l2: I64 = walk(l3, Index(virt, 2), false, false)
+    if (l2 == 0) { return }
+    let l1: I64 = walk(l2, Index(virt, 1), false, false)
+    if (l1 == 0) { return }
+    let a: I64 = entryAddr(l1, Index(virt, 0))
+    let e: I64 = Hw.Rd64(a)
+    if ((e & Present) == 0) { return }
+    Hw.Wr64(a, 0)
+    Hw.Invlpg(virt)
+    if (free) { Pmm.Free(e & AddrMask) }
+}
+
+// Frees the user half of an address space: every page, every table, and the top table.
+fn Destroy(space: I64) {
+    mut i: I64 = 0
+    while (i < 256) {
+        let v3: I64 = Hw.Rd64(entryAddr(space, i))
+        if ((v3 & Present) != 0) {
+            let t3: I64 = v3 & AddrMask
+            mut j: I64 = 0
+            while (j < 512) {
+                let v2: I64 = Hw.Rd64(entryAddr(t3, j))
+                if ((v2 & Present) != 0) {
+                    let t2: I64 = v2 & AddrMask
+                    mut k: I64 = 0
+                    while (k < 512) {
+                        let v1: I64 = Hw.Rd64(entryAddr(t2, k))
+                        if ((v1 & Present) != 0) {
+                            let t1: I64 = v1 & AddrMask
+                            mut m: I64 = 0
+                            while (m < 512) {
+                                let v0: I64 = Hw.Rd64(entryAddr(t1, m))
+                                if ((v0 & Present) != 0) { Pmm.Free(v0 & AddrMask) }
+                                m += 1
+                            }
+                            Pmm.Free(t1)
+                        }
+                        k += 1
+                    }
+                    Pmm.Free(t2)
+                }
+                j += 1
+            }
+            Pmm.Free(t3)
+        }
+        i += 1
+    }
+    Pmm.Free(space)
+}
+
+fn Switch(space: I64) {
+    Hw.SetCr3(space)
+}
