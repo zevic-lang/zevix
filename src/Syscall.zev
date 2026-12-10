@@ -76,7 +76,7 @@ fn Dispatch(frame: I64) -> I64 {
             if (ticks < 1) { ticks = 1 }
             Hw.Wr64(frame + ROax, 0)
             (*Proc.At(me)).WakeAt = (*State.K()).Ticks + ticks
-            Sched.Block(-5)
+            Sched.Block(-100000)
             return Sched.Schedule(frame)
         } else if (nr == 60 || nr == 231) {
             Exit.Current(a1)

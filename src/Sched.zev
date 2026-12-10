@@ -24,6 +24,11 @@ fn slot(i: I64) -> I64 {
     Hw.Rd64(table() + i * 8)
 }
 
+// The process in a slot of the table (or 0).
+fn Slot(i: I64) -> I64 {
+    slot(i)
+}
+
 fn Current() -> I64 {
     unsafe {
         (*State.K()).Cur
@@ -203,6 +208,14 @@ fn Exit(code: I64) {
             (*p).Space = (*State.K()).KernelCr3
             Vmm.Destroy(space)
         }
+        // its children go to init (the process 1)
+        mut i: I64 = 0
+        while (i < Proc.MaxProcs) {
+            let c: I64 = slot(i)
+            if (c != 0 && (*Proc.At(c)).Ppid == (*p).Pid) { (*Proc.At(c)).Ppid = 1 }
+            i += 1
+        }
+        Wake(-1) // init waits for the children it was given
         Wake(0 - (*p).Ppid) // a parent that waits for a child
     }
 }
