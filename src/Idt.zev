@@ -1,0 +1,57 @@
+module Kernel.Idt
+
+// The interrupt descriptor table, the two 8259 interrupt controllers (IRQ 0-15 become the vectors 32-47) and the
+// timer (the PIT, 100 Hz).
+
+import Kernel.Gdt as Gdt
+import Kernel.Hw as Hw
+
+let TimerHz: I64 = 100
+
+fn setGate(vec: I64, handler: I64) {
+    let g: I64 = Hw.Response(Hw.ZvIdt()) + vec * 16
+    Hw.Wr16(g, handler & 0xFFFF)
+    Hw.Wr16(g + 2, Gdt.KernelCode)
+    Hw.Wr8(g + 4, 0)
+    Hw.Wr8(g + 5, 0x8E) // an interrupt gate: interrupts are off inside
+    Hw.Wr16(g + 6, Hw.Shr(handler, 16) & 0xFFFF)
+    Hw.Wr32(g + 8, Hw.Shr(handler, 32) & 0xFFFFFFFF)
+    Hw.Wr32(g + 12, 0)
+}
+
+fn Init() {
+    let table: I64 = Hw.Response(Hw.ZvIsrTable())
+    Hw.Fill(Hw.Response(Hw.ZvIdt()), 0, 4096)
+    mut v: I64 = 0
+    while (v < 48) {
+        setGate(v, Hw.Rd64(table + v * 8))
+        v += 1
+    }
+    Hw.ZvLoadIdt(Hw.Response(Hw.ZvIdt()).ToCLongLong(), (256 * 16 - 1).ToCLongLong())
+    // the PICs: IRQ 0-7 to the vectors 32-39, IRQ 8-15 to 40-47
+    Hw.Out8(0x20, 0x11)
+    Hw.Out8(0xA0, 0x11)
+    Hw.Out8(0x21, 32)
+    Hw.Out8(0xA1, 40)
+    Hw.Out8(0x21, 4)
+    Hw.Out8(0xA1, 2)
+    Hw.Out8(0x21, 1)
+    Hw.Out8(0xA1, 1)
+    Hw.Out8(0x21, 0xFC) // the timer and the keyboard
+    Hw.Out8(0xA1, 0xFF)
+    // the PIT: channel 0, rate generator
+    let divisor: I64 = 1193182 / TimerHz
+    Hw.Out8(0x43, 0x36)
+    Hw.Out8(0x40, divisor & 255)
+    Hw.Out8(0x40, Hw.Shr(divisor, 8) & 255)
+    // the keyboard may hold a byte from before
+    while ((Hw.In8(0x64) & 1) != 0) {
+        Hw.In8(0x60)
+    }
+}
+
+// Tells the controller that the interrupt is done.
+fn EndOfInterrupt(vec: I64) {
+    if (vec >= 40) { Hw.Out8(0xA0, 0x20) }
+    Hw.Out8(0x20, 0x20)
+}
