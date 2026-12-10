@@ -12,6 +12,15 @@ extern "C" {
     fn ZvFramebuffer() -> *CVoid = "zv_framebuffer"
     fn ZvModules() -> *CVoid = "zv_modules"
     fn ZvRsdp() -> *CVoid = "zv_rsdp"
+    fn ZvGdt() -> *CVoid = "zv_gdt"
+    fn ZvTss() -> *CVoid = "zv_tss"
+    fn ZvIdt() -> *CVoid = "zv_idt"
+    fn ZvIsrTable() -> *CVoid = "zv_isr_table"
+    fn ZvKtop() -> *CVoid = "zv_ktop"
+    fn ZvSyscallEntry() -> *CVoid = "zv_syscall_entry_addr"
+    fn ZvLoadGdt(base: CLongLong, limit: CLongLong) = "zv_load_gdt"
+    fn ZvLoadIdt(base: CLongLong, limit: CLongLong) = "zv_load_idt"
+    fn ZvResume(frame: CLongLong) = "zv_resume"
 }
 
 // Shifts by a count that is an I64.
