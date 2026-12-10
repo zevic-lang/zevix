@@ -8,7 +8,9 @@ import Kernel.Exit as Exit
 import Kernel.Heap as Heap
 import Kernel.Hw as Hw
 import Kernel.State as State
+import Kernel.Exec as Exec
 import Kernel.SysFs as SysFs
+import Kernel.SysProc as SysProc
 import Kernel.Uaccess as Uaccess
 import Kernel.Pmm as Pmm
 import Kernel.Proc as Proc
@@ -56,6 +58,10 @@ fn Dispatch(frame: I64) -> I64 {
         else if (nr == 33) { r = SysFs.Dup2(a1, a2) }
         else if (nr == 39) { r = (*Proc.At(me)).Pid }
         else if (nr == 110) { r = (*Proc.At(me)).Ppid }
+        else if (nr == 57) { r = SysProc.Fork(frame) }
+        else if (nr == 59) { r = Exec.Run(frame, a1, a2) }
+        else if (nr == 61) { r = SysProc.Wait4(a1, a2, a3) }
+        else if (nr == 62) { r = SysProc.Kill(a1, a2) }
         else if (nr == 63) { r = sysUname(a1) }
         else if (nr == 79) { r = SysFs.Getcwd(a1, a2) }
         else if (nr == 80) { r = SysFs.Chdir(a1) }

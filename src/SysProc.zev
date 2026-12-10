@@ -1,0 +1,86 @@
+module Kernel.SysProc
+
+// The system calls on processes: fork, wait4, kill.
+
+import Kernel.Errno as Errno
+import Kernel.Exit as Exit
+import Kernel.File as File
+import Kernel.Hw as Hw
+import Kernel.Proc as Proc
+import Kernel.Sched as Sched
+import Kernel.State as State
+import Kernel.Uaccess as Uaccess
+import Kernel.Vmm as Vmm
+
+let ROax: I64 = 112
+
+// A copy of the running process. The child continues after the call with 0 in rax.
+fn Fork(frame: I64) -> I64 {
+    unsafe {
+        let parent: I64 = Sched.Current()
+        let pp: *Proc.Proc = Proc.At(parent)
+        let child: I64 = Sched.New("user")
+        if (child == 0) { return 0 - Errno.EAGAIN }
+        let space: I64 = Vmm.Clone((*pp).Space)
+        if (space == 0) {
+            Sched.Reap(child)
+            return 0 - Errno.ENOMEM
+        }
+        let cp: *Proc.Proc = Proc.At(child)
+        (*cp).Space = space
+        (*cp).Ppid = (*pp).Pid
+        (*cp).Cwd = (*pp).Cwd
+        (*cp).Brk = (*pp).Brk
+        (*cp).BrkStart = (*pp).BrkStart
+        (*cp).MapTop = (*pp).MapTop
+        (*cp).IsUser = 1
+        File.CopyTable(parent, child)
+        let cf: I64 = (*cp).KTop - Proc.FrameSize
+        Hw.Copy(cf, frame, Proc.FrameSize)
+        Hw.Wr64(cf + ROax, 0)
+        (*cp).Frame = cf
+        (*cp).Pid
+    }
+}
+
+// wait4(pid, status, options): waits for a child to end. pid -1 is any child.
+fn Wait4(pid: I64, status: I64, options: I64) -> I64 {
+    unsafe {
+        let me: I64 = Sched.Current()
+        let mypid: I64 = (*Proc.At(me)).Pid
+        mut any: Bool = false
+        mut i: I64 = 0
+        while (i < Proc.MaxProcs) {
+            let c: I64 = Sched.Slot(i)
+            if (c != 0 && (*Proc.At(c)).Ppid == mypid && (pid == -1 || (*Proc.At(c)).Pid == pid)) {
+                any = true
+                if ((*Proc.At(c)).State == Proc.Zombie) {
+                    let code: I64 = (*Proc.At(c)).ExitCode
+                    mut st: I64 = (code & 255) * 256
+                    if (code >= 1000) { st = code - 1000 } // ended by a signal
+                    let cpid: I64 = (*Proc.At(c)).Pid
+                    if (status != 0 && !Uaccess.Put32(status, st)) { return 0 - Errno.EFAULT }
+                    Sched.Reap(c)
+                    return cpid
+                }
+            }
+            i += 1
+        }
+        if (!any) { return 0 - Errno.ECHILD }
+        if ((options & 1) != 0) { return 0 } // WNOHANG
+        (*State.K()).SysChan = 0 - mypid
+        Errno.Wait
+    }
+}
+
+fn Kill(pid: I64, sig: I64) -> I64 {
+    unsafe {
+        let a: I64 = Sched.Find(pid)
+        if (a == 0 || (*Proc.At(a)).State == Proc.Zombie) { return 0 - Errno.ESRCH }
+        if (sig == 0) { return 0 }
+        if (sig < 0 || sig > 64) { return 0 - Errno.EINVAL }
+        if (pid == 1) { return 0 - Errno.EPERM }
+        Exit.Kill(pid, 1000 + sig)
+        0
+    }
+}
