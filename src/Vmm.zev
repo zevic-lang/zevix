@@ -157,6 +157,52 @@ fn Destroy(space: I64) {
     Pmm.Free(space)
 }
 
+// A copy of the user half of an address space (fork): every page is copied.
+fn Clone(space: I64) -> I64 {
+    let n: I64 = NewSpace()
+    if (n == 0) { return 0 }
+    mut i: I64 = 0
+    while (i < 256) {
+        let v3: I64 = Hw.Rd64(entryAddr(space, i))
+        if ((v3 & Present) != 0) {
+            mut j: I64 = 0
+            while (j < 512) {
+                let v2: I64 = Hw.Rd64(entryAddr(v3 & AddrMask, j))
+                if ((v2 & Present) != 0) {
+                    mut k: I64 = 0
+                    while (k < 512) {
+                        let v1: I64 = Hw.Rd64(entryAddr(v2 & AddrMask, k))
+                        if ((v1 & Present) != 0) {
+                            mut m: I64 = 0
+                            while (m < 512) {
+                                let v0: I64 = Hw.Rd64(entryAddr(v1 & AddrMask, m))
+                                if ((v0 & Present) != 0) {
+                                    let page: I64 = Pmm.Alloc()
+                                    if (page == 0) {
+                                        Destroy(n)
+                                        return 0
+                                    }
+                                    Hw.Copy(Pmm.Virt(page), Pmm.Virt(v0 & AddrMask), 4096)
+                                    let virt: I64 = Hw.Shl(i, 39) | Hw.Shl(j, 30) | Hw.Shl(k, 21) | Hw.Shl(m, 12)
+                                    if (!MapPage(n, virt, page, v0 & (4095 | NoExec))) {
+                                        Destroy(n)
+                                        return 0
+                                    }
+                                }
+                                m += 1
+                            }
+                        }
+                        k += 1
+                    }
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    n
+}
+
 fn Switch(space: I64) {
     Hw.SetCr3(space)
 }
