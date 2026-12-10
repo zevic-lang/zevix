@@ -2,14 +2,16 @@ module Kernel
 
 // Zevix: a UNIX-like operating system for x86_64, started by Limine.
 
-import Kernel.Hw as Hw
 import Zevic.Unsafe
 import Kernel.Gdt as Gdt
 import Kernel.Heap as Heap
+import Kernel.Hw as Hw
 import Kernel.Idt as Idt
-import Kernel.State as State
 import Kernel.Pmm as Pmm
+import Kernel.Proc as Proc
+import Kernel.Sched as Sched
 import Kernel.Serial as Serial
+import Kernel.Syscall as Syscall
 import Kernel.Vmm as Vmm
 
 // A check of the language failed (an overflow, an index out of bounds, a division by zero).
@@ -27,55 +29,23 @@ export "C" fn kmain() {
     Serial.Print(" MiB free of ")
     Serial.PrintDec(Pmm.TotalPages() * 4 / 1024)
     Serial.Println(" MiB")
-    let a: I64 = Pmm.Alloc()
-    let b: I64 = Pmm.Alloc()
-    Pmm.Free(a)
-    let c: I64 = Pmm.Alloc()
-    Serial.Print("pages: ")
-    Serial.PrintHex(a)
-    Serial.Print(" ")
-    Serial.PrintHex(b)
-    Serial.Print(" ")
-    Serial.PrintHex(c)
-    Serial.Println(if (a == c && a != b && a != 0) { "  ok" } else { "  WRONG" })
     Vmm.Init()
     Heap.Init()
-    let x: I64 = Heap.Alloc(100)
-    let y: I64 = Heap.Alloc(5000)
-    Hw.Wr64(x, 12345)
-    Hw.Wr64(y + 4990, 777)
-    Heap.Free(x)
-    let z: I64 = Heap.Alloc(64)
-    Serial.Print("heap: ")
-    Serial.PrintHex(x)
-    Serial.Print(" ")
-    Serial.PrintHex(y)
-    Serial.Print(" ")
-    Serial.PrintHex(z)
-    Serial.Println(if (x == z && Hw.Rd64(y + 4990) == 777 && Hw.Rd64(z) == 0) { "  ok" } else { "  WRONG" })
-    let sp: I64 = Vmm.NewSpace()
-    let page: I64 = Pmm.Alloc()
-    Vmm.MapPage(sp, 0x400000, page, Vmm.Write | Vmm.User)
-    Serial.Print("vmm: ")
-    Serial.Println(if (Vmm.Translate(sp, 0x400123) == page + 0x123 && Vmm.Translate(sp, 0x500000) == -1) { "ok" } else { "WRONG" })
-    Vmm.Destroy(sp)
     Gdt.Init()
     Idt.Init()
-    Hw.Sti()
-    Serial.Print("timer: ")
-    mut last: I64 = 0
-    while (last < 3) {
-        let t: I64 = unsafe { (*State.K()).Ticks }
-        if (t >= (last + 1) * 100) {
-            last += 1
-            Serial.PrintDec(last)
-            Serial.Print(" s ")
-        }
-        Hw.Hlt()
-    }
-    Serial.Println("ok")
-    Serial.Println("trying a breakpoint and a page fault")
-    unsafe { Unsafe.Asm<Unit>("int3", "") }
-    Hw.Rd64(0x10)
-    Hw.Halt()
+    Syscall.Init()
+    Sched.Init()
+    // a first program, from memory
+    let a: I64 = Sched.New("test")
+    let space: I64 = Vmm.NewSpace()
+    let code: I64 = Pmm.Alloc()
+    let size: I64 = Hw.ZvUserTestSize().ToI64Wrap()
+    Hw.Copy(Pmm.Virt(code), Hw.Response(Hw.ZvUserTest()), size)
+    Vmm.MapPage(space, 0x400000, code, Vmm.User)
+    let stack: I64 = Pmm.Alloc()
+    Vmm.MapPage(space, 0x7FFFFFFFE000, stack, Vmm.User | Vmm.Write | Vmm.NoExec)
+    unsafe { (*Proc.At(a)).Space = space }
+    Sched.MakeFrame(a, 0x400000, Gdt.UserCode, Gdt.UserData, 0x7FFFFFFFF000)
+    Serial.Println("starting the first program")
+    Sched.Start()
 }
