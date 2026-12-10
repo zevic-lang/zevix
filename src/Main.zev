@@ -1,0 +1,18 @@
+module Kernel
+
+// Zevix: a UNIX-like operating system for x86_64, started by Limine.
+
+import Kernel.Hw as Hw
+import Kernel.Serial as Serial
+
+// A check of the language failed (an overflow, an index out of bounds, a division by zero).
+export "C" fn zevic_panic(msg: *U8, len: CLongLong, file: *U8, line: CInt) {
+    Serial.Println("panic: a check of the language failed")
+    Hw.Halt()
+}
+
+export "C" fn kmain() {
+    Serial.Init()
+    Serial.Println("Zevix")
+    Hw.Halt()
+}
