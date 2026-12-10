@@ -24,6 +24,7 @@ struct Kernel {
     mut Cur: I64 = 0 // the process that runs (a Proc address), or 0
     mut Idle: I64 = 0 // the process that runs when nothing else can
     mut NextPid: I64 = 1
+    mut SysChan: I64 = 0 // set by a system call that has to wait: what it waits for
 
     // the terminal (Tty)
     mut TtyIn: I64 = 0 // finished lines waiting to be read: a ring of 4096 bytes

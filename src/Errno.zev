@@ -1,0 +1,32 @@
+module Kernel.Errno
+
+// The error numbers of Linux. A system call returns the negative number.
+
+let EPERM: I64 = 1
+let ENOENT: I64 = 2
+let ESRCH: I64 = 3
+let EINTR: I64 = 4
+let EIO: I64 = 5
+let ENOEXEC: I64 = 8
+let EBADF: I64 = 9
+let ECHILD: I64 = 10
+let EAGAIN: I64 = 11
+let ENOMEM: I64 = 12
+let EACCES: I64 = 13
+let EFAULT: I64 = 14
+let EEXIST: I64 = 17
+let ENOTDIR: I64 = 20
+let EISDIR: I64 = 21
+let EINVAL: I64 = 22
+let EMFILE: I64 = 24
+let ENOTTY: I64 = 25
+let ENOSPC: I64 = 28
+let ESPIPE: I64 = 29
+let EPIPE: I64 = 32
+let ERANGE: I64 = 34
+let ENOSYS: I64 = 38
+let ENOTEMPTY: I64 = 39
+
+// Not an error number: what a read or write returns when the process has to wait (the system call is run again
+// when it wakes up).
+let Wait: I64 = -1000
