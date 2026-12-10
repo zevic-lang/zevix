@@ -1,0 +1,184 @@
+module Kernel.Hw
+
+// The processor and the memory, in the small pieces the rest of the kernel is built from: I/O ports, model
+// specific registers, control registers, and reads and writes at an address.
+
+import Zevic.Unsafe
+
+extern "C" {
+    fn ZvKernelState() -> *CVoid = "zv_kernel_state"
+    fn ZvHhdm() -> *CVoid = "zv_hhdm"
+    fn ZvMemmap() -> *CVoid = "zv_memmap"
+    fn ZvFramebuffer() -> *CVoid = "zv_framebuffer"
+    fn ZvModules() -> *CVoid = "zv_modules"
+    fn ZvRsdp() -> *CVoid = "zv_rsdp"
+}
+
+// Shifts by a count that is an I64.
+fn Shr(v: I64, n: I64) -> I64 {
+    v >> n.ToI32Wrap()
+}
+
+fn Shl(v: I64, n: I64) -> I64 {
+    v << n.ToI32Wrap()
+}
+
+// ---- I/O ports ----
+fn Out8(port: I64, value: I64) {
+    unsafe { Unsafe.Asm<Unit>("out dx, al", "{dx},{al}", port.ToU16Wrap(), value.ToU8Wrap()) }
+}
+
+fn In8(port: I64) -> I64 {
+    let v: U8 = unsafe { Unsafe.Asm<U8>("in al, dx", "={al},{dx}", port.ToU16Wrap()) }
+    v.ToI64()
+}
+
+fn Out16(port: I64, value: I64) {
+    unsafe { Unsafe.Asm<Unit>("out dx, ax", "{dx},{ax}", port.ToU16Wrap(), value.ToU16Wrap()) }
+}
+
+fn In16(port: I64) -> I64 {
+    let v: U16 = unsafe { Unsafe.Asm<U16>("in ax, dx", "={ax},{dx}", port.ToU16Wrap()) }
+    v.ToI64()
+}
+
+fn Out32(port: I64, value: I64) {
+    unsafe { Unsafe.Asm<Unit>("out dx, eax", "{dx},{eax}", port.ToU16Wrap(), value.ToU32Wrap()) }
+}
+
+fn In32(port: I64) -> I64 {
+    let v: U32 = unsafe { Unsafe.Asm<U32>("in eax, dx", "={eax},{dx}", port.ToU16Wrap()) }
+    v.ToI64()
+}
+
+// ---- interrupts ----
+fn Sti() {
+    unsafe { Unsafe.Asm<Unit>("sti", "") }
+}
+
+fn Cli() {
+    unsafe { Unsafe.Asm<Unit>("cli", "") }
+}
+
+fn Hlt() {
+    unsafe { Unsafe.Asm<Unit>("hlt", "") }
+}
+
+// Stops the processor for good.
+fn Halt() {
+    while (true) {
+        Cli()
+        Hlt()
+    }
+}
+
+// ---- model specific registers ----
+fn Rdmsr(msr: I64) -> I64 {
+    let lo: U32 = unsafe { Unsafe.Asm<U32>("rdmsr", "={eax},{ecx},~{edx}", msr.ToU32Wrap()) }
+    let hi: U32 = unsafe { Unsafe.Asm<U32>("rdmsr\nmov eax, edx", "={eax},{ecx},~{edx}", msr.ToU32Wrap()) }
+    Shl(hi.ToI64(), 32) | lo.ToI64()
+}
+
+fn Wrmsr(msr: I64, value: I64) {
+    unsafe { Unsafe.Asm<Unit>("wrmsr", "{ecx},{eax},{edx}", msr.ToU32Wrap(), value.ToU32Wrap(), Shr(value, 32).ToU32Wrap()) }
+}
+
+// ---- control registers ----
+fn Cr2() -> I64 {
+    unsafe { Unsafe.Asm<I64>("mov $0, cr2", "=r") }
+}
+
+fn Cr3() -> I64 {
+    unsafe { Unsafe.Asm<I64>("mov $0, cr3", "=r") }
+}
+
+fn SetCr3(value: I64) {
+    unsafe { Unsafe.Asm<Unit>("mov cr3, $0", "r,~{memory}", value) }
+}
+
+fn Invlpg(addr: I64) {
+    unsafe { Unsafe.Asm<Unit>("invlpg [$0]", "r,~{memory}", addr) }
+}
+
+fn Rsp() -> I64 {
+    unsafe { Unsafe.Asm<I64>("mov $0, rsp", "=r") }
+}
+
+// ---- reads and writes at an address ----
+fn Rd8(addr: I64) -> I64 {
+    unsafe {
+        let p: *U8 = Unsafe.At<U8>(addr.ToU64Wrap())
+        p.Read(0).ToI64()
+    }
+}
+
+fn Rd16(addr: I64) -> I64 {
+    unsafe {
+        let p: *U16 = Unsafe.At<U16>(addr.ToU64Wrap())
+        p.Read(0).ToI64()
+    }
+}
+
+fn Rd32(addr: I64) -> I64 {
+    unsafe {
+        let p: *U32 = Unsafe.At<U32>(addr.ToU64Wrap())
+        p.Read(0).ToI64()
+    }
+}
+
+fn Rd64(addr: I64) -> I64 {
+    unsafe {
+        let p: *I64 = Unsafe.At<I64>(addr.ToU64Wrap())
+        p.Read(0)
+    }
+}
+
+fn Wr8(addr: I64, value: I64) {
+    unsafe {
+        let p: *U8 = Unsafe.At<U8>(addr.ToU64Wrap())
+        p.Write(0, value.ToU8Wrap())
+    }
+}
+
+fn Wr16(addr: I64, value: I64) {
+    unsafe {
+        let p: *U16 = Unsafe.At<U16>(addr.ToU64Wrap())
+        p.Write(0, value.ToU16Wrap())
+    }
+}
+
+fn Wr32(addr: I64, value: I64) {
+    unsafe {
+        let p: *U32 = Unsafe.At<U32>(addr.ToU64Wrap())
+        p.Write(0, value.ToU32Wrap())
+    }
+}
+
+fn Wr64(addr: I64, value: I64) {
+    unsafe {
+        let p: *I64 = Unsafe.At<I64>(addr.ToU64Wrap())
+        p.Write(0, value)
+    }
+}
+
+// Sets len bytes at addr.
+fn Fill(addr: I64, value: I64, len: I64) {
+    mut i: I64 = 0
+    while (i < len) {
+        Wr8(addr + i, value)
+        i += 1
+    }
+}
+
+fn Copy(dst: I64, src: I64, len: I64) {
+    mut i: I64 = 0
+    while (i < len) {
+        Wr8(dst + i, Rd8(src + i))
+        i += 1
+    }
+}
+
+// The address that a response of the loader is at, or 0.
+fn Response(p: *CVoid) -> I64 {
+    p.Address().ToI64Wrap()
+}
