@@ -1,0 +1,108 @@
+module Kernel.Heap
+
+// The kernel heap: a range of virtual memory that grows by one page at a time, divided into blocks. Every block
+// has a header of 16 bytes (its size and whether it is in use); a free block joins the free block after it.
+
+import Kernel.Hw as Hw
+import Kernel.Pmm as Pmm
+import Kernel.Serial as Serial
+import Kernel.State as State
+import Kernel.Vmm as Vmm
+
+let Base: I64 = -123145302310912 // 0xffff900000000000: the PML4 entry Vmm.HeapSlot
+let HeaderSize: I64 = 16
+let UsedFlag: I64 = 1
+
+fn blockSize(h: I64) -> I64 {
+    Hw.Rd64(h) & -2
+}
+
+fn isUsed(h: I64) -> Bool {
+    (Hw.Rd64(h) & UsedFlag) != 0
+}
+
+fn setHeader(h: I64, size: I64, used: Bool) {
+    Hw.Wr64(h, size | (if (used) { UsedFlag } else { 0 }))
+}
+
+fn Init() {
+    unsafe {
+        (*State.K()).HeapTop = Base
+        (*State.K()).HeapUsed = 0
+    }
+}
+
+// Maps more pages at the end of the heap; the new space is one free block (joined to a free block before it).
+fn grow(bytes: I64) -> Bool {
+    unsafe {
+        mut pages: I64 = (bytes + 4095) / 4096
+        if (pages < 4) { pages = 4 }
+        let start: I64 = (*State.K()).HeapTop
+        mut i: I64 = 0
+        while (i < pages) {
+            let p: I64 = Pmm.Alloc()
+            if (p == 0) { return false }
+            if (!Vmm.MapPage((*State.K()).KernelCr3, start + i * 4096, p, Vmm.Write | Vmm.NoExec)) { return false }
+            i += 1
+        }
+        (*State.K()).HeapTop = start + pages * 4096
+        setHeader(start, pages * 4096, false)
+        true
+    }
+}
+
+// Memory of at least `size` bytes, zeroed, or 0.
+fn Alloc(size: I64) -> I64 {
+    unsafe {
+        if (size <= 0) { return 0 }
+        let need: I64 = ((size + 15) / 16) * 16 + HeaderSize
+        mut tries: I64 = 0
+        while (tries < 2) {
+            mut h: I64 = Base
+            while (h < (*State.K()).HeapTop) {
+                mut sz: I64 = blockSize(h)
+                if (!isUsed(h)) {
+                    // join the free blocks that follow
+                    while (h + sz < (*State.K()).HeapTop && !isUsed(h + sz)) {
+                        sz += blockSize(h + sz)
+                        setHeader(h, sz, false)
+                    }
+                    if (sz >= need) {
+                        if (sz - need >= HeaderSize + 16) {
+                            setHeader(h + need, sz - need, false)
+                            setHeader(h, need, true)
+                        } else {
+                            setHeader(h, sz, true)
+                        }
+                        (*State.K()).HeapUsed += blockSize(h)
+                        Hw.Fill(h + HeaderSize, 0, blockSize(h) - HeaderSize)
+                        return h + HeaderSize
+                    }
+                }
+                h += sz
+            }
+            if (!grow(need)) { return 0 }
+            tries += 1
+        }
+        0
+    }
+}
+
+fn Free(addr: I64) {
+    unsafe {
+        if (addr == 0) { return }
+        let h: I64 = addr - HeaderSize
+        if (!isUsed(h)) {
+            Serial.Println("heap: a block is freed twice")
+            return
+        }
+        (*State.K()).HeapUsed -= blockSize(h)
+        setHeader(h, blockSize(h), false)
+    }
+}
+
+fn Used() -> I64 {
+    unsafe {
+        (*State.K()).HeapUsed
+    }
+}
