@@ -1,0 +1,41 @@
+module Kernel.Proc
+
+// A process (or the idle task): what the scheduler needs to run it, and what it owns.
+
+import Kernel.Hw as Hw
+import Zevic.Unsafe
+
+let Free: I64 = 0
+let Ready: I64 = 1
+let Running: I64 = 2
+let Blocked: I64 = 3
+let Zombie: I64 = 4
+
+let MaxProcs: I64 = 64
+let KStackSize: I64 = 16384
+let FrameSize: I64 = 176
+let MaxFiles: I64 = 32
+
+struct Proc {
+    mut Pid: I64 = 0
+    mut Ppid: I64 = 0
+    mut State: I64 = 0
+    mut Space: I64 = 0 // the physical address of the top page table
+    mut KStack: I64 = 0 // the lowest address of the kernel stack
+    mut KTop: I64 = 0 // the address after the kernel stack
+    mut Frame: I64 = 0 // where the registers are saved while it does not run
+    mut Chan: I64 = 0 // what it waits for while it is blocked
+    mut WakeAt: I64 = 0 // the tick when a sleep ends, or 0
+    mut ExitCode: I64 = 0
+    mut Brk: I64 = 0 // the end of the heap of the program
+    mut BrkStart: I64 = 0
+    mut MapTop: I64 = 0 // where the next mmap goes
+    mut Files: I64 = 0 // the table of open files: MaxFiles pointers
+    mut Cwd: I64 = 0 // the directory it is in (a vnode)
+    mut IsUser: I64 = 0
+    mut Name: I64 = 0 // 32 bytes
+}
+
+fn At(addr: I64) -> *Proc {
+    unsafe { Unsafe.At<Proc>(addr.ToU64Wrap()) }
+}

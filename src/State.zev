@@ -19,6 +19,12 @@ struct Kernel {
     // time
     mut Ticks: I64 = 0 // timer interrupts since boot (100 a second)
 
+    // processes (Sched)
+    mut ProcTable: I64 = 0 // the address of the table of process pointers
+    mut Cur: I64 = 0 // the process that runs (a Proc address), or 0
+    mut Idle: I64 = 0 // the process that runs when nothing else can
+    mut NextPid: I64 = 1
+
     // virtual memory (Vmm)
     mut KernelCr3: I64 = 0 // the page tables the loader made: the upper half is shared by every address space
 
