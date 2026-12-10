@@ -21,6 +21,9 @@ extern "C" {
     fn ZvLoadGdt(base: CLongLong, limit: CLongLong) = "zv_load_gdt"
     fn ZvLoadIdt(base: CLongLong, limit: CLongLong) = "zv_load_idt"
     fn ZvResume(frame: CLongLong) = "zv_resume"
+    fn ZvIdle() -> *CVoid = "zv_idle_addr"
+    fn ZvUserTest() -> *CVoid = "zv_user_test"
+    fn ZvUserTestSize() -> CLongLong = "zv_user_test_size"
 }
 
 // Shifts by a count that is an I64.
