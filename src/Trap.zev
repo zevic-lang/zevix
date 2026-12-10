@@ -5,7 +5,10 @@ module Kernel.Trap
 
 import Kernel.Hw as Hw
 import Kernel.Idt as Idt
+import Kernel.Proc as Proc
+import Kernel.Sched as Sched
 import Kernel.Serial as Serial
+import Kernel.Syscall as Syscall
 import Kernel.State as State
 
 // The offsets in a frame.
@@ -30,9 +33,17 @@ export "C" fn zv_isr(frame: CLongLong) -> CLongLong {
         let f: I64 = frame.ToI64Wrap()
         let vec: I64 = Hw.Rd64(f + FVec)
         if (vec == 32) {
-            unsafe { (*State.K()).Ticks += 1 }
+            (*State.K()).Ticks += 1
+            Sched.WakeSleepers((*State.K()).Ticks)
             Idt.EndOfInterrupt(vec)
+            // the kernel is not preempted: only user mode and the idle task are
+            if ((Hw.Rd64(f + FCs) & 3) != 0 || Sched.Current() == (*State.K()).Idle) {
+                return Sched.Schedule(f).ToCLongLong()
+            }
             return frame
+        }
+        if (vec == 128) {
+            return Syscall.Dispatch(f).ToCLongLong()
         }
         if (vec >= 32) {
             Idt.EndOfInterrupt(vec)
@@ -52,6 +63,14 @@ export "C" fn zv_isr(frame: CLongLong) -> CLongLong {
         }
         Serial.PutChar(10)
         if (vec == 3) { return frame }
+        if ((Hw.Rd64(f + FCs) & 3) != 0) {
+            // a fault of a program: it ends, the system goes on
+            Serial.Print("process ")
+            Serial.PrintDec((*Proc.At(Sched.Current())).Pid)
+            Serial.Println(" is killed")
+            Sched.Exit(128 + vec)
+            return Sched.Schedule(f).ToCLongLong()
+        }
         Serial.Println("the kernel stops here")
         Hw.Halt()
         frame
