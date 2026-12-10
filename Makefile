@@ -8,8 +8,12 @@ all: build/Zevix.iso
 kernel:
 	$(ZEVPM) build
 
-build/Zevix.iso: kernel tools/mkiso.sh
-	tools/mkiso.sh build/Zevix.elf $@
+build/initrd.tar: $(shell find initrd -type f 2>/dev/null)
+	mkdir -p build
+	tar --format=ustar -cf $@ -C initrd .
+
+build/Zevix.iso: kernel build/initrd.tar tools/mkiso.sh
+	tools/mkiso.sh build/Zevix.elf $@ build/initrd.tar
 
 run: build/Zevix.iso
 	$(QEMU) $(QEMUFLAGS) -cdrom build/Zevix.iso
