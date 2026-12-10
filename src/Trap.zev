@@ -9,6 +9,7 @@ import Kernel.Proc as Proc
 import Kernel.Sched as Sched
 import Kernel.Serial as Serial
 import Kernel.Syscall as Syscall
+import Kernel.Tty as Tty
 import Kernel.State as State
 
 // The offsets in a frame.
@@ -40,6 +41,16 @@ export "C" fn zv_isr(frame: CLongLong) -> CLongLong {
             if ((Hw.Rd64(f + FCs) & 3) != 0 || Sched.Current() == (*State.K()).Idle) {
                 return Sched.Schedule(f).ToCLongLong()
             }
+            return frame
+        }
+        if (vec == 33) {
+            Tty.Scancode(Hw.In8(0x60))
+            Idt.EndOfInterrupt(vec)
+            return frame
+        }
+        if (vec == 36) {
+            Tty.SerialIrq()
+            Idt.EndOfInterrupt(vec)
             return frame
         }
         if (vec == 128) {
