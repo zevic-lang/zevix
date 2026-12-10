@@ -1,0 +1,222 @@
+module Kernel.Sched
+
+// The scheduler: round robin over the processes that are ready. A process that does not run is a saved frame on
+// its kernel stack (see boot.S), so changing process is returning from an interrupt with another stack. The
+// kernel itself is not preempted: the timer changes process only when it interrupted user mode or the idle task.
+
+import Kernel.Gdt as Gdt
+import Kernel.Heap as Heap
+import Kernel.Hw as Hw
+import Kernel.Proc as Proc
+import Kernel.Serial as Serial
+import Kernel.State as State
+import Kernel.Vmm as Vmm
+
+let ProcBytes: I64 = 160
+
+fn table() -> I64 {
+    unsafe {
+        (*State.K()).ProcTable
+    }
+}
+
+fn slot(i: I64) -> I64 {
+    Hw.Rd64(table() + i * 8)
+}
+
+fn Current() -> I64 {
+    unsafe {
+        (*State.K()).Cur
+    }
+}
+
+// A process with a kernel stack and nothing else, in the table. Returns its address, or 0.
+fn New(name: String) -> I64 {
+    unsafe {
+        mut i: I64 = 0
+        while (i < Proc.MaxProcs && slot(i) != 0) {
+            i += 1
+        }
+        if (i == Proc.MaxProcs) { return 0 }
+        let a: I64 = Heap.Alloc(ProcBytes)
+        let stack: I64 = Heap.Alloc(Proc.KStackSize)
+        if (a == 0 || stack == 0) {
+            Heap.Free(a)
+            Heap.Free(stack)
+            return 0
+        }
+        let p: *Proc.Proc = Proc.At(a)
+        (*p).Pid = (*State.K()).NextPid
+        (*State.K()).NextPid += 1
+        (*p).State = Proc.Ready
+        (*p).KStack = stack
+        (*p).KTop = stack + Proc.KStackSize
+        (*p).Space = (*State.K()).KernelCr3
+        let n: I64 = Heap.Alloc(32)
+        (*p).Name = n
+        mut k: I64 = 0
+        while (k < name.Len() && k < 31) {
+            Hw.Wr8(n + k, name.ByteAt(k).ToI64())
+            k += 1
+        }
+        Hw.Wr64(table() + i * 8, a)
+        a
+    }
+}
+
+// Writes the frame that a new process starts from, at the top of its kernel stack.
+fn MakeFrame(a: I64, rip: I64, cs: I64, ss: I64, rsp: I64) {
+    unsafe {
+        let p: *Proc.Proc = Proc.At(a)
+        let f: I64 = (*p).KTop - Proc.FrameSize
+        Hw.Fill(f, 0, Proc.FrameSize)
+        Hw.Wr64(f + 136, rip)
+        Hw.Wr64(f + 144, cs)
+        Hw.Wr64(f + 152, 0x202)
+        Hw.Wr64(f + 160, rsp)
+        Hw.Wr64(f + 168, ss)
+        (*p).Frame = f
+    }
+}
+
+fn Init() {
+    unsafe {
+        (*State.K()).ProcTable = Heap.Alloc(Proc.MaxProcs * 8)
+        let idle: I64 = New("idle")
+        let p: *Proc.Proc = Proc.At(idle)
+        (*p).Pid = 0
+        (*State.K()).NextPid = 1
+        MakeFrame(idle, Hw.Response(Hw.ZvIdle()), Gdt.KernelCode, Gdt.KernelData, (*p).KTop)
+        (*p).State = Proc.Ready
+        (*State.K()).Idle = idle
+    }
+}
+
+fn Find(pid: I64) -> I64 {
+    unsafe {
+        mut i: I64 = 0
+        while (i < Proc.MaxProcs) {
+            let a: I64 = slot(i)
+            if (a != 0 && (*Proc.At(a)).Pid == pid) { return a }
+            i += 1
+        }
+        0
+    }
+}
+
+// The next process that is ready after the running one, round robin; the idle task if there is none.
+fn pick() -> I64 {
+    unsafe {
+        let cur: I64 = Current()
+        mut start: I64 = 0
+        if (cur != 0) {
+            mut i: I64 = 0
+            while (i < Proc.MaxProcs) {
+                if (slot(i) == cur) { start = i + 1 }
+                i += 1
+            }
+        }
+        mut n: I64 = 0
+        while (n < Proc.MaxProcs) {
+            let a: I64 = slot((start + n) % Proc.MaxProcs)
+            if (a != 0 && a != (*State.K()).Idle) {
+                let st: I64 = (*Proc.At(a)).State
+                if (st == Proc.Ready || st == Proc.Running) { return a }
+            }
+            n += 1
+        }
+        (*State.K()).Idle
+    }
+}
+
+// Saves the running process (whose registers are at `frame`) and returns the frame of the one to run next.
+fn Schedule(frame: I64) -> I64 {
+    unsafe {
+        let cur: I64 = Current()
+        if (cur != 0) {
+            (*Proc.At(cur)).Frame = frame
+            if ((*Proc.At(cur)).State == Proc.Running) { (*Proc.At(cur)).State = Proc.Ready }
+        }
+        let next: I64 = pick()
+        (*State.K()).Cur = next
+        let p: *Proc.Proc = Proc.At(next)
+        (*p).State = Proc.Running
+        if ((*p).Space != Hw.Cr3()) { Vmm.Switch((*p).Space) }
+        Gdt.SetKernelStack((*p).KTop)
+        (*p).Frame
+    }
+}
+
+// Starts the first process: never returns.
+fn Start() {
+    let f: I64 = Schedule(0)
+    Hw.ZvResume(f.ToCLongLong())
+}
+
+// The running process waits for `chan`; the caller returns the frame that Schedule gives.
+fn Block(chan: I64) {
+    unsafe {
+        let p: *Proc.Proc = Proc.At(Current())
+        (*p).State = Proc.Blocked
+        (*p).Chan = chan
+    }
+}
+
+fn Wake(chan: I64) {
+    unsafe {
+        mut i: I64 = 0
+        while (i < Proc.MaxProcs) {
+            let a: I64 = slot(i)
+            if (a != 0 && (*Proc.At(a)).State == Proc.Blocked && (*Proc.At(a)).Chan == chan) {
+                (*Proc.At(a)).State = Proc.Ready
+            }
+            i += 1
+        }
+    }
+}
+
+// Sleeping processes whose time has come.
+fn WakeSleepers(now: I64) {
+    unsafe {
+        mut i: I64 = 0
+        while (i < Proc.MaxProcs) {
+            let a: I64 = slot(i)
+            if (a != 0 && (*Proc.At(a)).State == Proc.Blocked && (*Proc.At(a)).WakeAt != 0 && (*Proc.At(a)).WakeAt <= now) {
+                (*Proc.At(a)).State = Proc.Ready
+                (*Proc.At(a)).WakeAt = 0
+            }
+            i += 1
+        }
+    }
+}
+
+// The running process ends. Its memory goes back; the entry stays as a zombie until the parent waits for it.
+fn Exit(code: I64) {
+    unsafe {
+        let cur: I64 = Current()
+        let p: *Proc.Proc = Proc.At(cur)
+        (*p).ExitCode = code
+        (*p).State = Proc.Zombie
+        let space: I64 = (*p).Space
+        if (space != (*State.K()).KernelCr3) {
+            Vmm.Switch((*State.K()).KernelCr3)
+            (*p).Space = (*State.K()).KernelCr3
+            Vmm.Destroy(space)
+        }
+        Wake(0 - (*p).Ppid) // a parent that waits for a child
+    }
+}
+
+// Gives the table slot and the memory of a zombie back.
+fn Reap(a: I64) {
+    unsafe {
+        mut i: I64 = 0
+        while (i < Proc.MaxProcs) {
+            if (slot(i) == a) { Hw.Wr64(table() + i * 8, 0) }
+            i += 1
+        }
+        Heap.Free((*Proc.At(a)).KStack)
+        Heap.Free((*Proc.At(a)).Name)
+        Heap.Free(a)
+    }
+}
