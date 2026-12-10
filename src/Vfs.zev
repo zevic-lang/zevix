@@ -162,7 +162,7 @@ fn Mknod(dir: I64, name: I64, dev: I64, mode: I64) -> I64 {
 
 // The next piece of a path: the bytes from `pos` up to a "/" or the end, copied to `out` (up to 255 bytes, 0 at
 // the end). Returns the position after the piece and its slash, or -1 when there are no more pieces.
-fn nextPiece(path: I64, pos: I64, out: I64) -> I64 {
+fn NextPiece(path: I64, pos: I64, out: I64) -> I64 {
     mut p: I64 = pos
     while (Hw.Rd8(path + p) == 47) {
         p += 1
@@ -192,7 +192,7 @@ fn Lookup(cwd: I64, path: I64, parent: Bool, last: I64) -> I64 {
         mut result: I64 = dir
         mut done: Bool = false
         while (!done) {
-            let next: I64 = nextPiece(path, pos, piece)
+            let next: I64 = NextPiece(path, pos, piece)
             if (next < 0) {
                 done = true
             } else {

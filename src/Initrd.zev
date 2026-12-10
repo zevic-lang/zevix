@@ -1,0 +1,117 @@
+module Kernel.Initrd
+
+// The initial ramdisk: a tar archive (ustar) that the loader puts in memory. Its files and directories become the
+// tree under the root.
+
+import Kernel.Heap as Heap
+import Kernel.Hw as Hw
+import Kernel.Serial as Serial
+import Kernel.Str as Str
+import Kernel.Vfs as Vfs
+
+// An octal number of `n` characters.
+fn octal(a: I64, n: I64) -> I64 {
+    mut v: I64 = 0
+    mut i: I64 = 0
+    while (i < n) {
+        let c: I64 = Hw.Rd8(a + i)
+        if (c >= 48 && c <= 55) { v = v * 8 + (c - 48) }
+        else if (c != 32 && c != 0) { return v }
+        i += 1
+    }
+    v
+}
+
+// The directory that a path leads to, made on the way (like `mkdir -p`).
+fn dirOf(path: I64, plen: I64, withLast: Bool) -> I64 {
+    let piece: I64 = Heap.Alloc(256)
+    mut dir: I64 = Vfs.Root()
+    mut pos: I64 = 0
+    mut done: Bool = false
+    while (!done) {
+        let next: I64 = Vfs.NextPiece(path, pos, piece)
+        if (next < 0) {
+            done = true
+        } else {
+            pos = next
+            mut after: I64 = pos
+            while (Hw.Rd8(path + after) == 47) {
+                after += 1
+            }
+            let isLast: Bool = Hw.Rd8(path + after) == 0
+            if (isLast && !withLast) {
+                Heap.Free(piece)
+                return dir
+            }
+            if (!Str.EqLit(piece, ".")) {
+                mut c: I64 = Vfs.Child(dir, piece)
+                if (c == 0) { c = Vfs.Mkdir(dir, piece, 0x1ED) }
+                dir = c
+            }
+        }
+    }
+    Heap.Free(piece)
+    dir
+}
+
+// The last piece of a path.
+fn baseName(path: I64, out: I64) {
+    mut start: I64 = 0
+    mut i: I64 = 0
+    while (Hw.Rd8(path + i) != 0) {
+        if (Hw.Rd8(path + i) == 47 && Hw.Rd8(path + i + 1) != 0) { start = i + 1 }
+        i += 1
+    }
+    mut n: I64 = 0
+    while (Hw.Rd8(path + start + n) != 0 && Hw.Rd8(path + start + n) != 47) {
+        Hw.Wr8(out + n, Hw.Rd8(path + start + n))
+        n += 1
+    }
+    Hw.Wr8(out + n, 0)
+}
+
+// Loads the archive at `addr` (virtual address), `size` bytes. Returns the number of files.
+fn Load(addr: I64, size: I64) -> I64 {
+    mut files: I64 = 0
+    mut off: I64 = 0
+    let path: I64 = Heap.Alloc(300)
+    let base: I64 = Heap.Alloc(256)
+    while (off + 512 <= size) {
+        let h: I64 = addr + off
+        if (Hw.Rd8(h) == 0) { break }
+        // prefix and name make the path
+        mut n: I64 = 0
+        let prefixLen: I64 = Str.Len(h + 345)
+        if (prefixLen > 0 && prefixLen < 155) {
+            Hw.Copy(path, h + 345, prefixLen)
+            Hw.Wr8(path + prefixLen, 47)
+            n = prefixLen + 1
+        }
+        mut k: I64 = 0
+        while (k < 100 && Hw.Rd8(h + k) != 0) {
+            Hw.Wr8(path + n + k, Hw.Rd8(h + k))
+            k += 1
+        }
+        Hw.Wr8(path + n + k, 0)
+        let kind: I64 = Hw.Rd8(h + 156)
+        let fsize: I64 = octal(h + 124, 12)
+        let mode: I64 = octal(h + 100, 8)
+        if (kind == 53) {
+            let _: I64 = dirOf(path, n + k, true)
+        } else if (kind == 48 || kind == 0) {
+            let dir: I64 = dirOf(path, n + k, false)
+            baseName(path, base)
+            if (Hw.Rd8(base) != 0) {
+                let f: I64 = Vfs.Create(dir, base, mode)
+                if (f != 0) {
+                    Vfs.WriteFile(f, 0, h + 512, fsize)
+                    files += 1
+                }
+            }
+        }
+        off += 512 + ((fsize + 511) / 512) * 512
+    }
+    Heap.Free(path)
+    Heap.Free(base)
+    files
+}
