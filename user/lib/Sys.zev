@@ -1,0 +1,206 @@
+module User.Sys
+
+// What every program of Zevix uses: the system calls (numbers as in Linux), reads and writes at an address, and
+// a few functions on strings that are runs of bytes ending with 0.
+
+import Zevic.Unsafe
+
+extern "C" {
+    fn ZuBss() -> *CVoid = "zu_bss"
+}
+
+// A check of the language failed.
+export "C" fn zevic_panic(msg: *U8, len: CLongLong, file: *U8, line: CInt) {
+    Exit(127)
+}
+
+// ---- memory ----
+fn Rd8(addr: I64) -> I64 {
+    unsafe {
+        let p: *U8 = Unsafe.At<U8>(addr.ToU64Wrap())
+        p.Read(0).ToI64()
+    }
+}
+
+fn Wr8(addr: I64, value: I64) {
+    unsafe {
+        let p: *U8 = Unsafe.At<U8>(addr.ToU64Wrap())
+        p.Write(0, value.ToU8Wrap())
+    }
+}
+
+fn Rd64(addr: I64) -> I64 {
+    unsafe {
+        let p: *I64 = Unsafe.At<I64>(addr.ToU64Wrap())
+        p.Read(0)
+    }
+}
+
+fn Wr64(addr: I64, value: I64) {
+    unsafe {
+        let p: *I64 = Unsafe.At<I64>(addr.ToU64Wrap())
+        p.Write(0, value)
+    }
+}
+
+fn Copy(dst: I64, src: I64, len: I64) {
+    mut i: I64 = 0
+    while (i < len) {
+        Wr8(dst + i, Rd8(src + i))
+        i += 1
+    }
+}
+
+// The memory of the program: 256 KiB. The first 8 KiB belong to this library; a program takes its own from
+// Mem(0) on, which is after them.
+fn Bss() -> I64 {
+    unsafe { ZuBss().Address().ToI64Wrap() }
+}
+
+fn Mem(off: I64) -> I64 {
+    Bss() + 8192 + off
+}
+
+// ---- system calls ----
+fn Syscall(nr: I64, a: I64, b: I64, c: I64) -> I64 {
+    unsafe { Unsafe.Asm<I64>("syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}", nr, a, b, c) }
+}
+
+fn Read(fd: I64, buf: I64, n: I64) -> I64 { Syscall(0, fd, buf, n) }
+fn Write(fd: I64, buf: I64, n: I64) -> I64 { Syscall(1, fd, buf, n) }
+fn Open(path: I64, flags: I64, mode: I64) -> I64 { Syscall(2, path, flags, mode) }
+fn Close(fd: I64) -> I64 { Syscall(3, fd, 0, 0) }
+fn Stat(path: I64, buf: I64) -> I64 { Syscall(4, path, buf, 0) }
+fn Fstat(fd: I64, buf: I64) -> I64 { Syscall(5, fd, buf, 0) }
+fn Lseek(fd: I64, off: I64, whence: I64) -> I64 { Syscall(8, fd, off, whence) }
+fn Pipe(fds: I64) -> I64 { Syscall(22, fds, 0, 0) }
+fn Yield() -> I64 { Syscall(24, 0, 0, 0) }
+fn Dup2(old: I64, new: I64) -> I64 { Syscall(33, old, new, 0) }
+fn Getpid() -> I64 { Syscall(39, 0, 0, 0) }
+fn Fork() -> I64 { Syscall(57, 0, 0, 0) }
+fn Execve(path: I64, argv: I64) -> I64 { Syscall(59, path, argv, 0) }
+fn Wait4(pid: I64, status: I64, options: I64) -> I64 { Syscall(61, pid, status, options) }
+fn Kill(pid: I64, sig: I64) -> I64 { Syscall(62, pid, sig, 0) }
+fn Uname(buf: I64) -> I64 { Syscall(63, buf, 0, 0) }
+fn Getcwd(buf: I64, size: I64) -> I64 { Syscall(79, buf, size, 0) }
+fn Chdir(path: I64) -> I64 { Syscall(80, path, 0, 0) }
+fn Mkdir(path: I64, mode: I64) -> I64 { Syscall(83, path, mode, 0) }
+fn Rmdir(path: I64) -> I64 { Syscall(84, path, 0, 0) }
+fn Unlink(path: I64) -> I64 { Syscall(87, path, 0, 0) }
+fn Getdents(fd: I64, buf: I64, n: I64) -> I64 { Syscall(217, fd, buf, n) }
+
+fn Exit(code: I64) {
+    let _: I64 = Syscall(60, code, 0, 0)
+}
+
+// Waits for `ticks / 100` seconds.
+fn Sleep(secs: I64) {
+    let t: I64 = Bss()
+    Wr64(t, secs)
+    Wr64(t + 8, 0)
+    let _: I64 = Syscall(35, t, 0, 0)
+}
+
+let ORead: I64 = 0
+let OWrite: I64 = 1
+let ORdwr: I64 = 2
+let OCreat: I64 = 0x40
+let OTrunc: I64 = 0x200
+let OAppend: I64 = 0x400
+let ODirectory: I64 = 0x10000
+
+// ---- strings (a run of bytes that ends with 0) ----
+fn Len(s: I64) -> I64 {
+    mut n: I64 = 0
+    while (Rd8(s + n) != 0) {
+        n += 1
+    }
+    n
+}
+
+fn Eq(a: I64, b: I64) -> Bool {
+    mut i: I64 = 0
+    while (Rd8(a + i) == Rd8(b + i)) {
+        if (Rd8(a + i) == 0) { return true }
+        i += 1
+    }
+    false
+}
+
+fn EqLit(a: I64, lit: String) -> Bool {
+    mut i: I64 = 0
+    while (i < lit.Len()) {
+        if (Rd8(a + i) != lit.ByteAt(i).ToI64()) { return false }
+        i += 1
+    }
+    Rd8(a + lit.Len()) == 0
+}
+
+// A literal as a string in memory, at `dst`. Returns `dst`.
+fn Put(dst: I64, lit: String) -> I64 {
+    mut i: I64 = 0
+    while (i < lit.Len()) {
+        Wr8(dst + i, lit.ByteAt(i).ToI64())
+        i += 1
+    }
+    Wr8(dst + lit.Len(), 0)
+    dst
+}
+
+// ---- output ----
+// Writes all of it (a write may take only a part).
+fn WriteAll(fd: I64, buf: I64, n: I64) -> Bool {
+    mut done: I64 = 0
+    while (done < n) {
+        let r: I64 = Write(fd, buf + done, n - done)
+        if (r <= 0) { return false }
+        done += r
+    }
+    true
+}
+
+fn Print(fd: I64, lit: String) {
+    let b: I64 = Bss()
+    mut i: I64 = 0
+    while (i < lit.Len() && i < 4000) {
+        Wr8(b + 4096 + i, lit.ByteAt(i).ToI64())
+        i += 1
+    }
+    let _: Bool = WriteAll(fd, b + 4096, i)
+}
+
+fn PrintStr(fd: I64, s: I64) {
+    let _: Bool = WriteAll(fd, s, Len(s))
+}
+
+fn PrintDec(fd: I64, n: I64) {
+    let b: I64 = Bss() + 8100
+    mut v: I64 = n
+    mut len: I64 = 0
+    if (v < 0) {
+        Wr8(b, 45)
+        len = 1
+        v = 0 - v
+    }
+    mut digits: I64 = 1
+    while (v / pow10(digits) > 0) {
+        digits += 1
+    }
+    mut i: I64 = digits
+    while (i > 0) {
+        Wr8(b + len + i - 1, 48 + v % 10)
+        v = v / 10
+        i -= 1
+    }
+    let _: Bool = WriteAll(fd, b, len + digits)
+}
+
+fn pow10(n: I64) -> I64 {
+    mut r: I64 = 1
+    mut i: I64 = 0
+    while (i < n) {
+        r = r * 10
+        i += 1
+    }
+    r
+}
