@@ -1,0 +1,55 @@
+module Kernel.Io
+
+// Reading and writing an open file, whatever it is: a file, a device or a pipe. The data goes through a buffer in
+// the kernel. A result of Errno.Wait means that the process must wait (State.SysChan says for what).
+
+import Kernel.Dev as Dev
+import Kernel.Errno as Errno
+import Kernel.File as File
+import Kernel.Pipe as Pipe
+import Kernel.State as State
+import Kernel.Vfs as Vfs
+
+fn Read(file: I64, buf: I64, len: I64) -> I64 {
+    unsafe {
+        let f: *File.File = File.At(file)
+        if (((*f).Flags & 3) == File.OWrite) { return 0 - Errno.EBADF }
+        if ((*f).Kind == File.KPipeRead) {
+            let n: I64 = Pipe.Read((*f).Node, buf, len)
+            if (n > 0) { return n }
+            if (!Pipe.HasWriters((*f).Node)) { return 0 }
+            (*State.K()).SysChan = (*f).Node
+            return Errno.Wait
+        }
+        if ((*f).Kind != File.KNode) { return 0 - Errno.EBADF }
+        let node: *Vfs.Node = Vfs.At((*f).Node)
+        if ((*node).Kind == Vfs.KDir) { return 0 - Errno.EISDIR }
+        if ((*node).Kind == Vfs.KChar) { return Dev.Read((*node).Dev, buf, len) }
+        let n: I64 = Vfs.ReadFile((*f).Node, (*f).Pos, buf, len)
+        (*f).Pos += n
+        n
+    }
+}
+
+fn Write(file: I64, buf: I64, len: I64) -> I64 {
+    unsafe {
+        let f: *File.File = File.At(file)
+        if (((*f).Flags & 3) == File.ORead) { return 0 - Errno.EBADF }
+        if ((*f).Kind == File.KPipeWrite) {
+            if (!Pipe.HasReaders((*f).Node)) { return 0 - Errno.EPIPE }
+            let n: I64 = Pipe.Write((*f).Node, buf, len)
+            if (n > 0 || len == 0) { return n }
+            (*State.K()).SysChan = (*f).Node
+            return Errno.Wait
+        }
+        if ((*f).Kind != File.KNode) { return 0 - Errno.EBADF }
+        let node: *Vfs.Node = Vfs.At((*f).Node)
+        if ((*node).Kind == Vfs.KDir) { return 0 - Errno.EISDIR }
+        if ((*node).Kind == Vfs.KChar) { return Dev.Write((*node).Dev, buf, len) }
+        if (((*f).Flags & File.OAppend) != 0) { (*f).Pos = (*node).Size }
+        let n: I64 = Vfs.WriteFile((*f).Node, (*f).Pos, buf, len)
+        if (n < 0) { return 0 - Errno.ENOSPC }
+        (*f).Pos += n
+        n
+    }
+}
