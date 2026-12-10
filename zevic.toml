@@ -1,0 +1,15 @@
+[package]
+name = "Zevix"
+version = "0.0.1"
+kind = "bin"
+zevic = ">=0.11"
+
+[freestanding]
+target = "x86_64-unknown-none-elf"
+linker_script = "linker.ld"
+entry = "_start"
+cflags = ["-mno-sse", "-mno-mmx", "-mno-red-zone", "-mcmodel=kernel"]
+
+[image]
+title = "Zevix"
+memory = 256
