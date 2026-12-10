@@ -1,0 +1,155 @@
+module Kernel.Exec
+
+// Running a new program in a process: execve, and the start of the first process (init).
+
+import Kernel.Elf as Elf
+import Kernel.Errno as Errno
+import Kernel.File as File
+import Kernel.Gdt as Gdt
+import Kernel.Heap as Heap
+import Kernel.Hw as Hw
+import Kernel.Pmm as Pmm
+import Kernel.Proc as Proc
+import Kernel.Sched as Sched
+import Kernel.State as State
+import Kernel.Str as Str
+import Kernel.Uaccess as Uaccess
+import Kernel.Vfs as Vfs
+import Kernel.Vmm as Vmm
+
+let StackTop: I64 = 0x7FFFFFFFF000
+let StackPages: I64 = 16
+let MapBase: I64 = 0x200000000000
+let MaxArgs: I64 = 32
+let ArgBytes: I64 = 3000
+
+// Gives process `p` the program in `node`. The arguments are `n` strings that follow each other in `strs`
+// (every one ends with 0). The registers are rewritten in `frame`. Returns 0, or a negative error number (nothing
+// has changed then).
+fn Replace(p: I64, frame: I64, node: I64, strs: I64, used: I64, n: I64) -> I64 {
+    unsafe {
+        let space: I64 = Vmm.NewSpace()
+        if (space == 0) { return 0 - Errno.ENOMEM }
+        let endBox: I64 = Heap.Alloc(8)
+        let entry: I64 = Elf.Load(space, (*Vfs.At(node)).Data, (*Vfs.At(node)).Size, endBox)
+        let end: I64 = Hw.Rd64(endBox)
+        Heap.Free(endBox)
+        if (entry < 0) {
+            Vmm.Destroy(space)
+            return 0 - Errno.ENOEXEC
+        }
+        // the stack
+        mut i: I64 = 1
+        while (i <= StackPages) {
+            let phys: I64 = Pmm.Alloc()
+            if (phys == 0 || !Vmm.MapPage(space, StackTop - i * 4096, phys, Vmm.User | Vmm.Write | Vmm.NoExec)) {
+                Vmm.Destroy(space)
+                return 0 - Errno.ENOMEM
+            }
+            i += 1
+        }
+        // what the program finds on its stack: argc, argv[], 0, envp (empty), the end of auxv, the strings
+        let hdr: I64 = (n + 5) * 8
+        let total: I64 = hdr + used
+        let rsp: I64 = (StackTop - total) & -16
+        let img: I64 = Heap.Alloc(4096)
+        Hw.Fill(img, 0, 4096)
+        Hw.Wr64(img, n)
+        mut k: I64 = 0
+        mut off: I64 = 0
+        while (k < n) {
+            Hw.Wr64(img + 8 + k * 8, rsp + hdr + off)
+            off += Str.Len(strs + off) + 1
+            k += 1
+        }
+        Hw.Copy(img + hdr, strs, used)
+        Hw.Copy(Pmm.Virt(Vmm.Translate(space, rsp)), img, total)
+        Heap.Free(img)
+        // from here on it cannot fail
+        let proc: *Proc.Proc = Proc.At(p)
+        let old: I64 = (*proc).Space
+        (*proc).Space = space
+        if (p == Sched.Current()) { Vmm.Switch(space) }
+        if (old != (*State.K()).KernelCr3) { Vmm.Destroy(old) }
+        (*proc).Brk = end
+        (*proc).BrkStart = end
+        (*proc).MapTop = MapBase
+        (*proc).IsUser = 1
+        Hw.Fill(frame, 0, Proc.FrameSize)
+        Hw.Wr64(frame + 136, entry)
+        Hw.Wr64(frame + 144, Gdt.UserCode)
+        Hw.Wr64(frame + 152, 0x202)
+        Hw.Wr64(frame + 160, rsp)
+        Hw.Wr64(frame + 168, Gdt.UserData)
+        0
+    }
+}
+
+// execve(path, argv, envp) in the running process.
+fn Run(frame: I64, path: I64, argv: I64) -> I64 {
+    unsafe {
+        let p: I64 = Sched.Current()
+        let k: I64 = Heap.Alloc(256)
+        if (Uaccess.StrFrom(k, path, 256) < 0) {
+            Heap.Free(k)
+            return 0 - Errno.EFAULT
+        }
+        let node: I64 = Vfs.Lookup((*Proc.At(p)).Cwd, k, false, 0)
+        Heap.Free(k)
+        if (node == 0) { return 0 - Errno.ENOENT }
+        if (node == -1) { return 0 - Errno.ENOTDIR }
+        if ((*Vfs.At(node)).Kind != Vfs.KFile) { return 0 - Errno.EACCES }
+        let strs: I64 = Heap.Alloc(ArgBytes + 256)
+        mut used: I64 = 0
+        mut n: I64 = 0
+        while (argv != 0 && n < MaxArgs) {
+            let a: I64 = Uaccess.Get64(argv + n * 8)
+            if (a == 0) { break }
+            if (used > ArgBytes - 300) {
+                Heap.Free(strs)
+                return 0 - Errno.EINVAL
+            }
+            let len: I64 = Uaccess.StrFrom(strs + used, a, 256)
+            if (len < 0) {
+                Heap.Free(strs)
+                return 0 - Errno.EFAULT
+            }
+            used += len + 1
+            n += 1
+        }
+        let r: I64 = Replace(p, frame, node, strs, used, n)
+        Heap.Free(strs)
+        r
+    }
+}
+
+// The first process: it runs `path` with no arguments but its name, and has the console as 0, 1 and 2.
+fn Boot(path: String) -> I64 {
+    unsafe {
+        let p: I64 = Sched.New("init")
+        if (p == 0) { return 0 }
+        Sched.MakeFrame(p, 0, Gdt.UserCode, Gdt.UserData, 0)
+        let k: I64 = Str.FromLit(path)
+        let node: I64 = Vfs.Lookup(Vfs.Root(), k, false, 0)
+        if (node == 0 || node == -1) {
+            Heap.Free(k)
+            return 0
+        }
+        (*Proc.At(p)).Cwd = Vfs.Root()
+        File.InitTable(p)
+        let cons: I64 = Vfs.Lookup(Vfs.Root(), Str.FromLit("/dev/console"), false, 0)
+        if (cons != 0 && cons != -1) {
+            let f: I64 = File.New(File.KNode, cons, File.ORdwr)
+            let _: I64 = File.Install(p, f, 0)
+            File.Hold(f)
+            let _: I64 = File.Install(p, f, 0)
+            File.Hold(f)
+            let _: I64 = File.Install(p, f, 0)
+        }
+        let r: I64 = Replace(p, (*Proc.At(p)).Frame, node, k, Str.Len(k) + 1, 1)
+        Heap.Free(k)
+        if (r < 0) { return 0 }
+        (*State.K()).FgPid = (*Proc.At(p)).Pid
+        p
+    }
+}
