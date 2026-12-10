@@ -1,0 +1,150 @@
+module Kernel.Pmm
+
+// Physical memory: a bitmap with one bit per 4 KiB page. A set bit is a page in use. The pages that the loader
+// reports as usable are free; the bitmap itself is put in the first usable region that is big enough.
+
+import Kernel.Hw as Hw
+import Kernel.Serial as Serial
+import Kernel.State as State
+
+let PageSize: I64 = 4096
+let Usable: I64 = 0
+
+fn setBit(page: I64, used: Bool) {
+    unsafe {
+        let a: I64 = (*State.K()).PmmBitmap + page / 8
+        let m: I64 = Hw.Shl(1, page % 8)
+        if (used) {
+            Hw.Wr8(a, Hw.Rd8(a) | m)
+        } else {
+            Hw.Wr8(a, Hw.Rd8(a) & (255 - m))
+        }
+    }
+}
+
+fn isUsed(page: I64) -> Bool {
+    unsafe {
+        (Hw.Rd8((*State.K()).PmmBitmap + page / 8) & Hw.Shl(1, page % 8)) != 0
+    }
+}
+
+// A range of physical addresses is made free or used.
+fn markRange(base: I64, length: I64, used: Bool) {
+    unsafe {
+        mut p: I64 = (base + PageSize - 1) / PageSize
+        let end: I64 = (base + length) / PageSize
+        while (p < end && p < (*State.K()).PmmPages) {
+            let was: Bool = isUsed(p)
+            if (was && !used) { (*State.K()).PmmFree += 1 }
+            if (!was && used) { (*State.K()).PmmFree -= 1 }
+            setBit(p, used)
+            p += 1
+        }
+    }
+}
+
+fn Init() {
+    unsafe {
+        let hhdm: I64 = Hw.Rd64(Hw.Response(Hw.ZvHhdm()) + 8)
+        (*State.K()).Hhdm = hhdm
+        let resp: I64 = Hw.Response(Hw.ZvMemmap())
+        let count: I64 = Hw.Rd64(resp + 8)
+        let list: I64 = Hw.Rd64(resp + 16)
+        // the highest address of memory that can be used
+        mut top: I64 = 0
+        mut i: I64 = 0
+        while (i < count) {
+            let e: I64 = Hw.Rd64(list + i * 8)
+            if (Hw.Rd64(e + 16) == Usable) {
+                let end: I64 = Hw.Rd64(e) + Hw.Rd64(e + 8)
+                if (end > top) { top = end }
+            }
+            i += 1
+        }
+        let pages: I64 = top / PageSize
+        let bytes: I64 = (pages + 7) / 8
+        let bitmapPages: I64 = (bytes + PageSize - 1) / PageSize
+        // where the bitmap goes
+        mut at: I64 = -1
+        i = 0
+        while (i < count && at < 0) {
+            let e: I64 = Hw.Rd64(list + i * 8)
+            if (Hw.Rd64(e + 16) == Usable && Hw.Rd64(e) >= 1048576 && Hw.Rd64(e + 8) >= bitmapPages * PageSize) {
+                at = Hw.Rd64(e)
+            }
+            i += 1
+        }
+        if (at < 0) {
+            Serial.Println("pmm: no room for the bitmap")
+            Hw.Halt()
+        }
+        (*State.K()).PmmBitmap = hhdm + at
+        (*State.K()).PmmPages = pages
+        (*State.K()).PmmFree = 0
+        Hw.Fill(hhdm + at, 255, bitmapPages * PageSize)
+        i = 0
+        while (i < count) {
+            let e: I64 = Hw.Rd64(list + i * 8)
+            if (Hw.Rd64(e + 16) == Usable) {
+                markRange(Hw.Rd64(e), Hw.Rd64(e + 8), false)
+            }
+            i += 1
+        }
+        // the first MiB stays reserved, and so does the bitmap
+        markRange(0, 1048576, true)
+        markRange(at, bitmapPages * PageSize, true)
+    }
+}
+
+// A free page (zeroed), as a physical address, or 0 when memory is full.
+fn Alloc() -> I64 {
+    unsafe {
+        let pages: I64 = (*State.K()).PmmPages
+        mut n: I64 = 0
+        mut p: I64 = (*State.K()).PmmHint
+        while (n < pages) {
+            if (p >= pages) { p = 0 }
+            if (!isUsed(p)) {
+                setBit(p, true)
+                (*State.K()).PmmFree -= 1
+                (*State.K()).PmmHint = p + 1
+                Hw.Fill((*State.K()).Hhdm + p * PageSize, 0, PageSize)
+                return p * PageSize
+            }
+            p += 1
+            n += 1
+        }
+        0
+    }
+}
+
+fn Free(phys: I64) {
+    unsafe {
+        let p: I64 = phys / PageSize
+        if (p <= 0 || p >= (*State.K()).PmmPages) { return }
+        if (isUsed(p)) {
+            setBit(p, false)
+            (*State.K()).PmmFree += 1
+            if (p < (*State.K()).PmmHint) { (*State.K()).PmmHint = p }
+        }
+    }
+}
+
+fn FreePages() -> I64 {
+    unsafe {
+        (*State.K()).PmmFree
+    }
+}
+
+fn TotalPages() -> I64 {
+    unsafe {
+        (*State.K()).PmmPages
+    }
+}
+
+// The virtual address of a physical one (through the direct map of the loader).
+fn Virt(phys: I64) -> I64 {
+    unsafe {
+        (*State.K()).Hhdm + phys
+    }
+}
