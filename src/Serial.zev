@@ -1,0 +1,72 @@
+module Kernel.Serial
+
+// The first serial port (a 16550, 115200 baud, 8N1): the log of the kernel, and the terminal in QEMU.
+
+import Kernel.Hw as Hw
+
+let Com1: I64 = 0x3F8
+
+fn Init() {
+    Hw.Out8(Com1 + 1, 0)
+    Hw.Out8(Com1 + 3, 0x80)
+    Hw.Out8(Com1, 1)
+    Hw.Out8(Com1 + 1, 0)
+    Hw.Out8(Com1 + 3, 3)
+    Hw.Out8(Com1 + 2, 0xC7)
+    Hw.Out8(Com1 + 4, 0x0B)
+}
+
+fn PutChar(c: I64) {
+    mut n: I64 = 0
+    while ((Hw.In8(Com1 + 5) & 0x20) == 0 && n < 100000) {
+        n += 1
+    }
+    Hw.Out8(Com1, c)
+}
+
+// A byte that came in, or -1.
+fn GetChar() -> I64 {
+    if ((Hw.In8(Com1 + 5) & 1) == 0) { return -1 }
+    Hw.In8(Com1)
+}
+
+fn Print(s: String) {
+    mut i: I64 = 0
+    while (i < s.Len()) {
+        PutChar(s.ByteAt(i).ToI64())
+        i += 1
+    }
+}
+
+fn Println(s: String) {
+    Print(s)
+    PutChar(10)
+}
+
+fn PrintDec(v: I64) {
+    if (v < 0) {
+        PutChar(45)
+        if (v == -9223372036854775807 - 1) {
+            Print("9223372036854775808")
+            return
+        }
+        PrintDec(0 - v)
+        return
+    }
+    if (v >= 10) { PrintDec(v / 10) }
+    PutChar(48 + v % 10)
+}
+
+fn PrintHex(v: I64) {
+    Print("0x")
+    mut shift: I64 = 60
+    mut started: Bool = false
+    while (shift >= 0) {
+        let d: I64 = Hw.Shr(v, shift) & 15
+        if (d != 0 || started || shift == 0) {
+            started = true
+            PutChar(if (d < 10) { 48 + d } else { 87 + d })
+        }
+        shift -= 4
+    }
+}
