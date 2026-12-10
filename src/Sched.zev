@@ -220,3 +220,22 @@ fn Reap(a: I64) {
         Heap.Free(a)
     }
 }
+
+// Ends another process (or the running one) by a signal. A process that is blocked or ready simply becomes a zombie.
+fn Kill(pid: I64, code: I64) {
+    unsafe {
+        let a: I64 = Find(pid)
+        if (a == 0) { return }
+        let p: *Proc.Proc = Proc.At(a)
+        if ((*p).State == Proc.Zombie || a == (*State.K()).Idle) { return }
+        if (a == Current()) { return }
+        (*p).ExitCode = code
+        (*p).State = Proc.Zombie
+        let space: I64 = (*p).Space
+        if (space != (*State.K()).KernelCr3) {
+            (*p).Space = (*State.K()).KernelCr3
+            Vmm.Destroy(space)
+        }
+        Wake(0 - (*p).Ppid)
+    }
+}
