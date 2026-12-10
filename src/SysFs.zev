@@ -1,0 +1,382 @@
+module Kernel.SysFs
+
+// The system calls on files and directories. Each takes its arguments as the program gave them (addresses are
+// addresses of the program) and returns the result, or a negative error number.
+
+import Kernel.Errno as Errno
+import Kernel.File as File
+import Kernel.Heap as Heap
+import Kernel.Hw as Hw
+import Kernel.Io as Io
+import Kernel.Pipe as Pipe
+import Kernel.Proc as Proc
+import Kernel.Sched as Sched
+import Kernel.Str as Str
+import Kernel.Uaccess as Uaccess
+import Kernel.Vfs as Vfs
+
+let BufMax: I64 = 4096
+
+fn me() -> I64 {
+    Sched.Current()
+}
+
+fn cwd() -> I64 {
+    unsafe {
+        (*Proc.At(me())).Cwd
+    }
+}
+
+fn Read(fd: I64, buf: I64, count: I64) -> I64 {
+    let file: I64 = File.Get(me(), fd)
+    if (file == 0) { return 0 - Errno.EBADF }
+    mut n: I64 = count
+    if (n > BufMax) { n = BufMax }
+    if (n < 0) { return 0 - Errno.EINVAL }
+    let k: I64 = Heap.Alloc(BufMax)
+    if (k == 0) { return 0 - Errno.ENOMEM }
+    mut r: I64 = Io.Read(file, k, n)
+    if (r > 0) {
+        if (!Uaccess.CopyTo(buf, k, r)) { r = 0 - Errno.EFAULT }
+    }
+    Heap.Free(k)
+    r
+}
+
+fn Write(fd: I64, buf: I64, count: I64) -> I64 {
+    let file: I64 = File.Get(me(), fd)
+    if (file == 0) { return 0 - Errno.EBADF }
+    mut n: I64 = count
+    if (n > BufMax) { n = BufMax }
+    if (n < 0) { return 0 - Errno.EINVAL }
+    let k: I64 = Heap.Alloc(BufMax)
+    if (k == 0) { return 0 - Errno.ENOMEM }
+    mut r: I64 = 0
+    if (!Uaccess.CopyFrom(k, buf, n)) {
+        r = 0 - Errno.EFAULT
+    } else {
+        r = Io.Write(file, k, n)
+    }
+    Heap.Free(k)
+    r
+}
+
+// The node of a path of the program. Returns 0 (not found), -1 (a piece is not a directory) or -EFAULT-like -2.
+fn pathNode(path: I64) -> I64 {
+    let k: I64 = Heap.Alloc(256)
+    if (k == 0) { return -2 }
+    if (Uaccess.StrFrom(k, path, 256) < 0) {
+        Heap.Free(k)
+        return -2
+    }
+    let n: I64 = Vfs.Lookup(cwd(), k, false, 0)
+    Heap.Free(k)
+    n
+}
+
+fn nodeError(n: I64) -> I64 {
+    if (n == -2) { return 0 - Errno.EFAULT }
+    if (n == -1) { return 0 - Errno.ENOTDIR }
+    0 - Errno.ENOENT
+}
+
+fn Open(path: I64, flags: I64, mode: I64) -> I64 {
+    unsafe {
+        let k: I64 = Heap.Alloc(256)
+        let last: I64 = Heap.Alloc(256)
+        if (k == 0 || last == 0) {
+            Heap.Free(k)
+            Heap.Free(last)
+            return 0 - Errno.ENOMEM
+        }
+        if (Uaccess.StrFrom(k, path, 256) < 0) {
+            Heap.Free(k)
+            Heap.Free(last)
+            return 0 - Errno.EFAULT
+        }
+        mut node: I64 = Vfs.Lookup(cwd(), k, false, 0)
+        mut err: I64 = 0
+        if (node == -1) {
+            err = 0 - Errno.ENOTDIR
+        } else if (node == 0) {
+            if ((flags & File.OCreat) != 0) {
+                let dir: I64 = Vfs.Lookup(cwd(), k, true, last)
+                if (dir == 0 || dir == -1 || Hw.Rd8(last) == 0) {
+                    err = 0 - Errno.ENOENT
+                } else {
+                    node = Vfs.Create(dir, last, mode & 0xFFF)
+                    if (node == 0) { err = 0 - Errno.ENOMEM }
+                }
+            } else {
+                err = 0 - Errno.ENOENT
+            }
+        } else if ((flags & File.OCreat) != 0 && (flags & File.OExcl) != 0) {
+            err = 0 - Errno.EEXIST
+        }
+        Heap.Free(k)
+        Heap.Free(last)
+        if (err != 0) { return err }
+        let kind: I64 = (*Vfs.At(node)).Kind
+        if ((flags & File.ODirectory) != 0 && kind != Vfs.KDir) { return 0 - Errno.ENOTDIR }
+        if (kind == Vfs.KDir && (flags & 3) != File.ORead) { return 0 - Errno.EISDIR }
+        if ((flags & File.OTrunc) != 0 && kind == Vfs.KFile) { Vfs.Truncate(node) }
+        let file: I64 = File.New(File.KNode, node, flags)
+        if (file == 0) { return 0 - Errno.ENOMEM }
+        let fd: I64 = File.Install(me(), file, 0)
+        if (fd < 0) {
+            File.Release(file)
+            return 0 - Errno.EMFILE
+        }
+        fd
+    }
+}
+
+fn Close(fd: I64) -> I64 {
+    if (File.Close(me(), fd)) { return 0 }
+    0 - Errno.EBADF
+}
+
+fn Dup(fd: I64) -> I64 {
+    let f: I64 = File.Get(me(), fd)
+    if (f == 0) { return 0 - Errno.EBADF }
+    File.Hold(f)
+    let n: I64 = File.Install(me(), f, 0)
+    if (n < 0) {
+        File.Release(f)
+        return 0 - Errno.EMFILE
+    }
+    n
+}
+
+fn Dup2(old: I64, new: I64) -> I64 {
+    let f: I64 = File.Get(me(), old)
+    if (f == 0) { return 0 - Errno.EBADF }
+    if (new < 0 || new >= Proc.MaxFiles) { return 0 - Errno.EBADF }
+    if (old == new) { return new }
+    let _: Bool = File.Close(me(), new)
+    File.Hold(f)
+    Hw.Wr64(File.Table(me()) + new * 8, f)
+    new
+}
+
+fn Pipe2(fds: I64) -> I64 {
+    let p: I64 = Pipe.New()
+    if (p == 0) { return 0 - Errno.ENOMEM }
+    let r: I64 = File.New(File.KPipeRead, p, File.ORead)
+    let w: I64 = File.New(File.KPipeWrite, p, File.OWrite)
+    let rfd: I64 = File.Install(me(), r, 0)
+    let wfd: I64 = File.Install(me(), w, 0)
+    if (rfd < 0 || wfd < 0) {
+        if (rfd >= 0) { let _: Bool = File.Close(me(), rfd) } else { File.Release(r) }
+        if (wfd >= 0) { let _: Bool = File.Close(me(), wfd) } else { File.Release(w) }
+        return 0 - Errno.EMFILE
+    }
+    if (!Uaccess.Put32(fds, rfd) || !Uaccess.Put32(fds + 4, wfd)) { return 0 - Errno.EFAULT }
+    0
+}
+
+fn Lseek(fd: I64, off: I64, whence: I64) -> I64 {
+    unsafe {
+        let a: I64 = File.Get(me(), fd)
+        if (a == 0) { return 0 - Errno.EBADF }
+        let f: *File.File = File.At(a)
+        if ((*f).Kind != File.KNode) { return 0 - Errno.ESPIPE }
+        let node: *Vfs.Node = Vfs.At((*f).Node)
+        if ((*node).Kind != Vfs.KFile) { return 0 - Errno.ESPIPE }
+        mut pos: I64 = off
+        if (whence == 1) { pos = (*f).Pos + off } else if (whence == 2) { pos = (*node).Size + off } else if (whence != 0) { return 0 - Errno.EINVAL }
+        if (pos < 0) { return 0 - Errno.EINVAL }
+        (*f).Pos = pos
+        pos
+    }
+}
+
+// struct stat of Linux (144 bytes): the fields that matter are ino (8), nlink (16), mode (24), rdev (40), size (48).
+fn statNode(node: I64, buf: I64) -> I64 {
+    unsafe {
+        let k: I64 = Heap.Alloc(144)
+        if (k == 0) { return 0 - Errno.ENOMEM }
+        Hw.Fill(k, 0, 144)
+        let n: *Vfs.Node = Vfs.At(node)
+        mut mode: I64 = (*n).Mode
+        if ((*n).Kind == Vfs.KDir) { mode = mode | 0x4000 } else if ((*n).Kind == Vfs.KChar) { mode = mode | 0x2000 } else { mode = mode | 0x8000 }
+        Hw.Wr64(k + 8, (*n).Ino)
+        Hw.Wr64(k + 16, 1)
+        Hw.Wr32(k + 24, mode)
+        Hw.Wr64(k + 48, (*n).Size)
+        Hw.Wr64(k + 56, 4096)
+        let ok: Bool = Uaccess.CopyTo(buf, k, 144)
+        Heap.Free(k)
+        if (ok) { return 0 }
+        0 - Errno.EFAULT
+    }
+}
+
+fn Fstat(fd: I64, buf: I64) -> I64 {
+    unsafe {
+        let a: I64 = File.Get(me(), fd)
+        if (a == 0) { return 0 - Errno.EBADF }
+        let f: *File.File = File.At(a)
+        if ((*f).Kind == File.KNode) { return statNode((*f).Node, buf) }
+        let k: I64 = Heap.Alloc(144)
+        if (k == 0) { return 0 - Errno.ENOMEM }
+        Hw.Fill(k, 0, 144)
+        Hw.Wr32(k + 24, 0x1180) // a fifo
+        let ok: Bool = Uaccess.CopyTo(buf, k, 144)
+        Heap.Free(k)
+        if (ok) { return 0 }
+        0 - Errno.EFAULT
+    }
+}
+
+fn Stat(path: I64, buf: I64) -> I64 {
+    let n: I64 = pathNode(path)
+    if (n <= 0) { return nodeError(n) }
+    statNode(n, buf)
+}
+
+fn Ioctl(fd: I64, req: I64) -> I64 {
+    unsafe {
+        let a: I64 = File.Get(me(), fd)
+        if (a == 0) { return 0 - Errno.EBADF }
+        let f: *File.File = File.At(a)
+        if ((*f).Kind == File.KNode && (*Vfs.At((*f).Node)).Kind == Vfs.KChar && (*Vfs.At((*f).Node)).Dev == 1) { return 0 }
+        0 - Errno.ENOTTY
+    }
+}
+
+// A new directory, or a node to remove: both split a path into the directory and the last name.
+fn Mkdir(path: I64, mode: I64) -> I64 {
+    let k: I64 = Heap.Alloc(256)
+    let last: I64 = Heap.Alloc(256)
+    mut r: I64 = 0
+    if (Uaccess.StrFrom(k, path, 256) < 0) {
+        r = 0 - Errno.EFAULT
+    } else {
+        let dir: I64 = Vfs.Lookup(cwd(), k, true, last)
+        if (dir == 0 || dir == -1 || Hw.Rd8(last) == 0) {
+            r = 0 - Errno.ENOENT
+        } else if (Vfs.Mkdir(dir, last, mode & 0xFFF) == 0) {
+            r = 0 - Errno.EEXIST
+        }
+    }
+    Heap.Free(k)
+    Heap.Free(last)
+    r
+}
+
+// unlink (a file) or rmdir (an empty directory).
+fn Remove(path: I64, dir: Bool) -> I64 {
+    unsafe {
+        let n: I64 = pathNode(path)
+        if (n <= 0) { return nodeError(n) }
+        if (n == Vfs.Root()) { return 0 - Errno.EPERM }
+        let node: *Vfs.Node = Vfs.At(n)
+        if (dir) {
+            if ((*node).Kind != Vfs.KDir) { return 0 - Errno.ENOTDIR }
+            if ((*node).Child != 0) { return 0 - Errno.ENOTEMPTY }
+        } else if ((*node).Kind == Vfs.KDir) {
+            return 0 - Errno.EISDIR
+        }
+        if (n == cwd()) { return 0 - Errno.EINVAL }
+        Vfs.Unlink(n)
+        if ((*node).Refs == 0) { Vfs.Destroy(n) }
+        0
+    }
+}
+
+fn Chdir(path: I64) -> I64 {
+    unsafe {
+        let n: I64 = pathNode(path)
+        if (n <= 0) { return nodeError(n) }
+        if ((*Vfs.At(n)).Kind != Vfs.KDir) { return 0 - Errno.ENOTDIR }
+        (*Proc.At(me())).Cwd = n
+        0
+    }
+}
+
+// The absolute path of the current directory.
+fn Getcwd(buf: I64, size: I64) -> I64 {
+    unsafe {
+        let k: I64 = Heap.Alloc(1024)
+        if (k == 0) { return 0 - Errno.ENOMEM }
+        mut end: I64 = 1023
+        Hw.Wr8(k + end, 0)
+        mut n: I64 = cwd()
+        if (n == Vfs.Root()) {
+            end -= 1
+            Hw.Wr8(k + end, 47)
+        }
+        while (n != Vfs.Root()) {
+            let name: I64 = (*Vfs.At(n)).Name
+            let len: I64 = Str.Len(name)
+            if (end - len - 1 < 0) {
+                Heap.Free(k)
+                return 0 - Errno.ERANGE
+            }
+            end -= len
+            Hw.Copy(k + end, name, len)
+            end -= 1
+            Hw.Wr8(k + end, 47)
+            n = (*Vfs.At(n)).Parent
+        }
+        let len: I64 = 1023 - end + 1
+        mut r: I64 = len
+        if (len > size) {
+            r = 0 - Errno.ERANGE
+        } else if (!Uaccess.CopyTo(buf, k + end, len)) {
+            r = 0 - Errno.EFAULT
+        }
+        Heap.Free(k)
+        r
+    }
+}
+
+// linux_dirent64: ino (8), off (8), reclen (2), type (1), name. The position of the open file is the number of
+// the next entry.
+fn Getdents(fd: I64, buf: I64, count: I64) -> I64 {
+    unsafe {
+        let a: I64 = File.Get(me(), fd)
+        if (a == 0) { return 0 - Errno.EBADF }
+        let f: *File.File = File.At(a)
+        if ((*f).Kind != File.KNode || (*Vfs.At((*f).Node)).Kind != Vfs.KDir) { return 0 - Errno.ENOTDIR }
+        let k: I64 = Heap.Alloc(BufMax)
+        if (k == 0) { return 0 - Errno.ENOMEM }
+        mut c: I64 = (*Vfs.At((*f).Node)).Child
+        mut skip: I64 = (*f).Pos
+        while (skip > 0 && c != 0) {
+            c = (*Vfs.At(c)).Sibling
+            skip -= 1
+        }
+        mut used: I64 = 0
+        mut taken: I64 = 0
+        mut full: Bool = false
+        while (c != 0 && !full) {
+            let name: I64 = (*Vfs.At(c)).Name
+            let len: I64 = Str.Len(name)
+            let rec: I64 = (19 + len + 1 + 7) & -8
+            if (used + rec > count || used + rec > BufMax) {
+                full = true
+            } else {
+                Hw.Fill(k + used, 0, rec)
+                Hw.Wr64(k + used, (*Vfs.At(c)).Ino)
+                Hw.Wr64(k + used + 8, (*f).Pos + taken + 1)
+                Hw.Wr8(k + used + 16, rec & 255)
+                Hw.Wr8(k + used + 17, Hw.Shr(rec, 8))
+                Hw.Wr8(k + used + 18, if ((*Vfs.At(c)).Kind == Vfs.KDir) { 4 } else { 8 })
+                Hw.Copy(k + used + 19, name, len)
+                used += rec
+                taken += 1
+                c = (*Vfs.At(c)).Sibling
+            }
+        }
+        mut r: I64 = used
+        if (used > 0 && !Uaccess.CopyTo(buf, k, used)) {
+            r = 0 - Errno.EFAULT
+        } else {
+            (*f).Pos += taken
+        }
+        Heap.Free(k)
+        r
+    }
+}
