@@ -3,7 +3,13 @@ module Kernel.Syscall
 // System calls, with the numbers and the argument registers of Linux on x86_64: the number in rax, the arguments
 // in rdi, rsi, rdx, r10, r8 and r9, the result in rax (a negative errno on failure).
 
+import Kernel.Errno as Errno
+import Kernel.Exit as Exit
+import Kernel.Heap as Heap
 import Kernel.Hw as Hw
+import Kernel.State as State
+import Kernel.SysFs as SysFs
+import Kernel.Uaccess as Uaccess
 import Kernel.Pmm as Pmm
 import Kernel.Proc as Proc
 import Kernel.Sched as Sched
@@ -20,33 +26,6 @@ let RR8: I64 = 56
 let RR9: I64 = 48
 let RRip: I64 = 136
 
-let EPERM: I64 = 1
-let ENOENT: I64 = 2
-let ESRCH: I64 = 3
-let EINTR: I64 = 4
-let EIO: I64 = 5
-let EBADF: I64 = 9
-let ECHILD: I64 = 10
-let EAGAIN: I64 = 11
-let ENOMEM: I64 = 12
-let EACCES: I64 = 13
-let EFAULT: I64 = 14
-let EEXIST: I64 = 17
-let ENOTDIR: I64 = 20
-let EISDIR: I64 = 21
-let EINVAL: I64 = 22
-let EMFILE: I64 = 24
-let ENOSPC: I64 = 28
-let ESPIPE: I64 = 29
-let EPIPE: I64 = 32
-let ERANGE: I64 = 34
-let ENOSYS: I64 = 38
-let ENOTEMPTY: I64 = 39
-
-let SysWrite: I64 = 1
-let SysGetpid: I64 = 39
-let SysExit: I64 = 60
-
 // Turns on `syscall`: the entry point, the segments and the flags that are cleared on entry.
 fn Init() {
     Hw.Wrmsr(0xC0000080, Hw.Rdmsr(0xC0000080) | 1) // EFER.SCE
@@ -55,49 +34,91 @@ fn Init() {
     Hw.Wrmsr(0xC0000084, 0x700) // SFMASK: no interrupts, no direction flag, no trap flag
 }
 
-// The address space of the running process: a copy of a user buffer into the kernel.
-fn CopyFromUser(dst: I64, src: I64, len: I64) -> Bool {
-    unsafe {
-        let space: I64 = (*Proc.At(Sched.Current())).Space
-        mut i: I64 = 0
-        while (i < len) {
-            let phys: I64 = Vmm.Translate(space, src + i)
-            if (phys < 0) { return false }
-            Hw.Wr8(dst + i, Hw.Rd8(Pmm.Virt(phys)))
-            i += 1
-        }
-        true
-    }
-}
-
 // Handles one call: the frame of the caller in, the frame to go on with out.
 fn Dispatch(frame: I64) -> I64 {
     unsafe {
         let nr: I64 = Hw.Rd64(frame + ROax)
-        mut result: I64 = 0 - ENOSYS
-        if (nr == SysWrite) {
-            result = sysWrite(Hw.Rd64(frame + RRdi), Hw.Rd64(frame + RRsi), Hw.Rd64(frame + RRdx))
-        } else if (nr == SysGetpid) {
-            result = (*Proc.At(Sched.Current())).Pid
-        } else if (nr == SysExit) {
-            Sched.Exit(Hw.Rd64(frame + RRdi))
+        let a1: I64 = Hw.Rd64(frame + RRdi)
+        let a2: I64 = Hw.Rd64(frame + RRsi)
+        let a3: I64 = Hw.Rd64(frame + RRdx)
+        let me: I64 = Sched.Current()
+        mut r: I64 = 0 - Errno.ENOSYS
+        if (nr == 0) { r = SysFs.Read(a1, a2, a3) }
+        else if (nr == 1) { r = SysFs.Write(a1, a2, a3) }
+        else if (nr == 2) { r = SysFs.Open(a1, a2, a3) }
+        else if (nr == 3) { r = SysFs.Close(a1) }
+        else if (nr == 4) { r = SysFs.Stat(a1, a2) }
+        else if (nr == 5) { r = SysFs.Fstat(a1, a2) }
+        else if (nr == 8) { r = SysFs.Lseek(a1, a2, a3) }
+        else if (nr == 16) { r = SysFs.Ioctl(a1, a2) }
+        else if (nr == 22 || nr == 293) { r = SysFs.Pipe2(a1) }
+        else if (nr == 32) { r = SysFs.Dup(a1) }
+        else if (nr == 33) { r = SysFs.Dup2(a1, a2) }
+        else if (nr == 39) { r = (*Proc.At(me)).Pid }
+        else if (nr == 110) { r = (*Proc.At(me)).Ppid }
+        else if (nr == 63) { r = sysUname(a1) }
+        else if (nr == 79) { r = SysFs.Getcwd(a1, a2) }
+        else if (nr == 80) { r = SysFs.Chdir(a1) }
+        else if (nr == 83) { r = SysFs.Mkdir(a1, a2) }
+        else if (nr == 84) { r = SysFs.Remove(a1, true) }
+        else if (nr == 87) { r = SysFs.Remove(a1, false) }
+        else if (nr == 217) { r = SysFs.Getdents(a1, a2, a3) }
+        else if (nr == 228) { r = sysClock(a2) }
+        else if (nr == 257) { r = SysFs.Open(a2, a3, Hw.Rd64(frame + RR10)) } // openat (the directory is ignored)
+        else if (nr == 24) {
+            Hw.Wr64(frame + ROax, 0)
+            return Sched.Schedule(frame)
+        } else if (nr == 35) {
+            // nanosleep: no restart, the call has finished when it wakes up
+            let secs: I64 = Uaccess.Get64(a1)
+            let nsec: I64 = Uaccess.Get64(a1 + 8)
+            mut ticks: I64 = secs * 100 + nsec / 10000000
+            if (ticks < 1) { ticks = 1 }
+            Hw.Wr64(frame + ROax, 0)
+            (*Proc.At(me)).WakeAt = (*State.K()).Ticks + ticks
+            Sched.Block(-5)
+            return Sched.Schedule(frame)
+        } else if (nr == 60 || nr == 231) {
+            Exit.Current(a1)
             return Sched.Schedule(frame)
         }
-        Hw.Wr64(frame + ROax, result)
+        if (r == Errno.Wait) {
+            // wait, and run the call again when woken up
+            Hw.Wr64(frame + RRip, Hw.Rd64(frame + RRip) - 2)
+            Sched.Block((*State.K()).SysChan)
+            return Sched.Schedule(frame)
+        }
+        Hw.Wr64(frame + ROax, r)
         frame
     }
 }
 
-fn sysWrite(fd: I64, buf: I64, count: I64) -> I64 {
+fn sysUname(buf: I64) -> I64 {
+    let k: I64 = Heap.Alloc(390)
+    Hw.Fill(k, 0, 390)
+    put(k, 0, "Zevix")
+    put(k, 65, "zevix")
+    put(k, 130, "0.1.0")
+    put(k, 195, "Zevic")
+    put(k, 260, "x86_64")
+    let ok: Bool = Uaccess.CopyTo(buf, k, 390)
+    Heap.Free(k)
+    if (ok) { return 0 }
+    0 - Errno.EFAULT
+}
+
+fn put(k: I64, off: I64, s: String) {
+    mut i: I64 = 0
+    while (i < s.Len()) {
+        Hw.Wr8(k + off + i, s.ByteAt(i).ToI64())
+        i += 1
+    }
+}
+
+fn sysClock(ts: I64) -> I64 {
     unsafe {
-        if (fd != 1 && fd != 2) { return 0 - EBADF }
-        mut i: I64 = 0
-        while (i < count) {
-            let phys: I64 = Vmm.Translate((*Proc.At(Sched.Current())).Space, buf + i)
-            if (phys < 0) { return 0 - EFAULT }
-            Serial.PutChar(Hw.Rd8(Pmm.Virt(phys)))
-            i += 1
-        }
-        count
+        let t: I64 = (*State.K()).Ticks
+        if (!Uaccess.Put64(ts, t / 100) || !Uaccess.Put64(ts + 8, (t % 100) * 10000000)) { return 0 - Errno.EFAULT }
+        0
     }
 }
