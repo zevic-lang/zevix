@@ -7,6 +7,9 @@ import Kernel.Gdt as Gdt
 import Kernel.Heap as Heap
 import Kernel.Hw as Hw
 import Kernel.Idt as Idt
+import Kernel.Initrd as Initrd
+import Kernel.Str as Str
+import Kernel.Vfs as Vfs
 import Kernel.Pmm as Pmm
 import Kernel.Proc as Proc
 import Kernel.Sched as Sched
@@ -35,6 +38,29 @@ export "C" fn kmain() {
     Idt.Init()
     Syscall.Init()
     Sched.Init()
+    Vfs.Init()
+    let dev: I64 = Str.FromLit("dev")
+    Vfs.Mkdir(Vfs.Root(), dev, 0x1ED)
+    let mods: I64 = Hw.Response(Hw.ZvModules())
+    if (mods != 0 && Hw.Rd64(mods + 8) > 0) {
+        let file: I64 = Hw.Rd64(Hw.Rd64(mods + 16))
+        let files: I64 = Initrd.Load(Hw.Rd64(file + 8), Hw.Rd64(file + 16))
+        Serial.Print("initrd: ")
+        Serial.PrintDec(files)
+        Serial.Println(" files")
+    }
+    let motd: I64 = Str.FromLit("/etc/motd")
+    let m: I64 = Vfs.Lookup(Vfs.Root(), motd, false, 0)
+    if (m != 0 && m != -1) {
+        let buf: I64 = Heap.Alloc(100)
+        let n: I64 = Vfs.ReadFile(m, 0, buf, 99)
+        Serial.Print("motd: ")
+        Serial.Print(if (n > 0) { "found, " } else { "empty, " })
+        Serial.PrintDec(n)
+        Serial.Println(" bytes")
+    } else {
+        Serial.Println("motd: not found")
+    }
     // a first program, from memory
     let a: I64 = Sched.New("test")
     let space: I64 = Vmm.NewSpace()
