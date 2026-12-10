@@ -1,0 +1,37 @@
+module Kernel.Dev
+
+// The devices in /dev: the console (the terminal), null and zero.
+
+import Kernel.Errno as Errno
+import Kernel.Hw as Hw
+import Kernel.State as State
+import Kernel.Tty as Tty
+
+let Console: I64 = 1
+let Null: I64 = 2
+let Zero: I64 = 3
+
+// Reads into the kernel buffer. Returns the count, 0 at the end, or Errno.Wait (a read on the terminal waits for a line).
+fn Read(dev: I64, buf: I64, len: I64) -> I64 {
+    unsafe {
+        if (dev == Console) {
+            if (Tty.Available() > 0) { return Tty.Read(buf, len) }
+            if (Tty.HasEof()) {
+                Tty.ClearEof()
+                return 0
+            }
+            (*State.K()).SysChan = Tty.Chan
+            return Errno.Wait
+        }
+        if (dev == Zero) {
+            Hw.Fill(buf, 0, len)
+            return len
+        }
+        0
+    }
+}
+
+fn Write(dev: I64, buf: I64, len: I64) -> I64 {
+    if (dev == Console) { Tty.Write(buf, len) }
+    len
+}
