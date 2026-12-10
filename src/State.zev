@@ -16,6 +16,9 @@ struct Kernel {
     mut PmmFree: I64 = 0
     mut PmmHint: I64 = 0 // where the next search starts
 
+    // time
+    mut Ticks: I64 = 0 // timer interrupts since boot (100 a second)
+
     // virtual memory (Vmm)
     mut KernelCr3: I64 = 0 // the page tables the loader made: the upper half is shared by every address space
 

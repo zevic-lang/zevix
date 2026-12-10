@@ -1,0 +1,59 @@
+module Kernel.Trap
+
+// Where every interrupt and exception arrives (from the stubs of boot.S). The frame is the saved state of the
+// task that was running; the value returned is the frame to go on with.
+
+import Kernel.Hw as Hw
+import Kernel.Idt as Idt
+import Kernel.Serial as Serial
+import Kernel.State as State
+
+// The offsets in a frame.
+let FRip: I64 = 136
+let FCs: I64 = 144
+let FVec: I64 = 120
+let FErr: I64 = 128
+
+fn exceptionName(vec: I64) -> String {
+    if (vec == 0) { return "divide error" }
+    if (vec == 1) { return "debug" }
+    if (vec == 3) { return "breakpoint" }
+    if (vec == 6) { return "invalid opcode" }
+    if (vec == 8) { return "double fault" }
+    if (vec == 13) { return "general protection fault" }
+    if (vec == 14) { return "page fault" }
+    "exception"
+}
+
+export "C" fn zv_isr(frame: CLongLong) -> CLongLong {
+    unsafe {
+        let f: I64 = frame.ToI64Wrap()
+        let vec: I64 = Hw.Rd64(f + FVec)
+        if (vec == 32) {
+            unsafe { (*State.K()).Ticks += 1 }
+            Idt.EndOfInterrupt(vec)
+            return frame
+        }
+        if (vec >= 32) {
+            Idt.EndOfInterrupt(vec)
+            return frame
+        }
+        Serial.Print("\n*** ")
+        Serial.Print(exceptionName(vec))
+        Serial.Print(" (#")
+        Serial.PrintDec(vec)
+        Serial.Print(") rip=")
+        Serial.PrintHex(Hw.Rd64(f + FRip))
+        Serial.Print(" error=")
+        Serial.PrintHex(Hw.Rd64(f + FErr))
+        if (vec == 14) {
+            Serial.Print(" address=")
+            Serial.PrintHex(Hw.Cr2())
+        }
+        Serial.PutChar(10)
+        if (vec == 3) { return frame }
+        Serial.Println("the kernel stops here")
+        Hw.Halt()
+        frame
+    }
+}
