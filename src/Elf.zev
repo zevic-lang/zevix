@@ -1,0 +1,56 @@
+module Kernel.Elf
+
+// Loading a program: an ELF file of the type EXEC for x86_64. The loadable segments are copied into fresh pages of
+// the address space. (Every page is mapped writable and executable: the kernel does not tell sections apart.)
+
+import Kernel.Hw as Hw
+import Kernel.Pmm as Pmm
+import Kernel.Vmm as Vmm
+
+let UserLimit: I64 = 0x700000000000
+
+// Puts the segments of the file at `img` (`size` bytes) in `space`. Returns the entry address, or -1 when the file
+// is not a program we can run. The first address after the program goes to the 8 bytes at `endOut`.
+fn Load(space: I64, img: I64, size: I64, endOut: I64) -> I64 {
+    if (size < 64 || Hw.Rd32(img) != 0x464C457F || Hw.Rd8(img + 4) != 2 || Hw.Rd16(img + 16) != 2 || Hw.Rd16(img + 18) != 62) { return -1 }
+    let entry: I64 = Hw.Rd64(img + 24)
+    let phoff: I64 = Hw.Rd64(img + 32)
+    let phsize: I64 = Hw.Rd16(img + 54)
+    let phnum: I64 = Hw.Rd16(img + 56)
+    mut end: I64 = 0
+    mut i: I64 = 0
+    while (i < phnum) {
+        let ph: I64 = img + phoff + i * phsize
+        if (phoff + (i + 1) * phsize > size) { return -1 }
+        if (Hw.Rd32(ph) == 1) {
+            let off: I64 = Hw.Rd64(ph + 8)
+            let vaddr: I64 = Hw.Rd64(ph + 16)
+            let filesz: I64 = Hw.Rd64(ph + 32)
+            let memsz: I64 = Hw.Rd64(ph + 40)
+            if (vaddr < 0x1000 || memsz < filesz || vaddr + memsz >= UserLimit || off + filesz > size) { return -1 }
+            // pages
+            mut page: I64 = vaddr & -4096
+            while (page < vaddr + memsz) {
+                if (Vmm.Translate(space, page) < 0) {
+                    let phys: I64 = Pmm.Alloc()
+                    if (phys == 0) { return -1 }
+                    if (!Vmm.MapPage(space, page, phys, Vmm.User | Vmm.Write)) { return -1 }
+                }
+                page += 4096
+            }
+            // bytes
+            mut done: I64 = 0
+            while (done < filesz) {
+                let phys: I64 = Vmm.Translate(space, vaddr + done)
+                mut n: I64 = 4096 - ((vaddr + done) & 4095)
+                if (n > filesz - done) { n = filesz - done }
+                Hw.Copy(Pmm.Virt(phys), img + off + done, n)
+                done += n
+            }
+            if (vaddr + memsz > end) { end = vaddr + memsz }
+        }
+        i += 1
+    }
+    Hw.Wr64(endOut, (end + 4095) & -4096)
+    entry
+}
