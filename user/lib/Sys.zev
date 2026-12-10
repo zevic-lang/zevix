@@ -29,6 +29,13 @@ fn Wr8(addr: I64, value: I64) {
     }
 }
 
+fn Rd32(addr: I64) -> I64 {
+    unsafe {
+        let p: *U32 = Unsafe.At<U32>(addr.ToU64Wrap())
+        p.Read(0).ToI64()
+    }
+}
+
 fn Rd64(addr: I64) -> I64 {
     unsafe {
         let p: *I64 = Unsafe.At<I64>(addr.ToU64Wrap())
@@ -73,6 +80,7 @@ fn Close(fd: I64) -> I64 { Syscall(3, fd, 0, 0) }
 fn Stat(path: I64, buf: I64) -> I64 { Syscall(4, path, buf, 0) }
 fn Fstat(fd: I64, buf: I64) -> I64 { Syscall(5, fd, buf, 0) }
 fn Lseek(fd: I64, off: I64, whence: I64) -> I64 { Syscall(8, fd, off, whence) }
+fn Ioctl(fd: I64, req: I64, arg: I64) -> I64 { Syscall(16, fd, req, arg) }
 fn Pipe(fds: I64) -> I64 { Syscall(22, fds, 0, 0) }
 fn Yield() -> I64 { Syscall(24, 0, 0, 0) }
 fn Dup2(old: I64, new: I64) -> I64 { Syscall(33, old, new, 0) }
@@ -203,4 +211,26 @@ fn pow10(n: I64) -> I64 {
         i += 1
     }
     r
+}
+
+// The number in a string of digits (an optional - in front), or 0.
+fn Atoi(s: I64) -> I64 {
+    mut i: I64 = 0
+    mut neg: Bool = false
+    if (Rd8(s) == 45) {
+        neg = true
+        i = 1
+    }
+    mut v: I64 = 0
+    while (Rd8(s + i) >= 48 && Rd8(s + i) <= 57) {
+        v = v * 10 + (Rd8(s + i) - 48)
+        i += 1
+    }
+    if (neg) { return 0 - v }
+    v
+}
+
+// Sets the process that Ctrl-C ends (0: none).
+fn Foreground(pid: I64) {
+    let _: I64 = Ioctl(0, 0x5410, pid)
 }

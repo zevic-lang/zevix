@@ -52,7 +52,7 @@ fn Dispatch(frame: I64) -> I64 {
         else if (nr == 4) { r = SysFs.Stat(a1, a2) }
         else if (nr == 5) { r = SysFs.Fstat(a1, a2) }
         else if (nr == 8) { r = SysFs.Lseek(a1, a2, a3) }
-        else if (nr == 16) { r = SysFs.Ioctl(a1, a2) }
+        else if (nr == 16) { r = SysFs.Ioctl(a1, a2, a3) }
         else if (nr == 22 || nr == 293) { r = SysFs.Pipe2(a1) }
         else if (nr == 32) { r = SysFs.Dup(a1) }
         else if (nr == 33) { r = SysFs.Dup2(a1, a2) }

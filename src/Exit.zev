@@ -19,7 +19,7 @@ fn Current(code: I64) {
 fn Kill(pid: I64, code: I64) {
     unsafe {
         let a: I64 = Sched.Find(pid)
-        if (a == 0) { return }
+        if (a == 0 || pid == 1) { return }
         let p: *Proc.Proc = Proc.At(a)
         if ((*p).State == Proc.Zombie || a == (*State.K()).Idle || a == Sched.Current()) { return }
         File.CloseAll(a)
