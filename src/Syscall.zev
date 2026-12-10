@@ -1,0 +1,103 @@
+module Kernel.Syscall
+
+// System calls, with the numbers and the argument registers of Linux on x86_64: the number in rax, the arguments
+// in rdi, rsi, rdx, r10, r8 and r9, the result in rax (a negative errno on failure).
+
+import Kernel.Hw as Hw
+import Kernel.Pmm as Pmm
+import Kernel.Proc as Proc
+import Kernel.Sched as Sched
+import Kernel.Serial as Serial
+import Kernel.Vmm as Vmm
+
+// The registers in a frame.
+let ROax: I64 = 112
+let RRdi: I64 = 72
+let RRsi: I64 = 80
+let RRdx: I64 = 88
+let RR10: I64 = 40
+let RR8: I64 = 56
+let RR9: I64 = 48
+let RRip: I64 = 136
+
+let EPERM: I64 = 1
+let ENOENT: I64 = 2
+let ESRCH: I64 = 3
+let EINTR: I64 = 4
+let EIO: I64 = 5
+let EBADF: I64 = 9
+let ECHILD: I64 = 10
+let EAGAIN: I64 = 11
+let ENOMEM: I64 = 12
+let EACCES: I64 = 13
+let EFAULT: I64 = 14
+let EEXIST: I64 = 17
+let ENOTDIR: I64 = 20
+let EISDIR: I64 = 21
+let EINVAL: I64 = 22
+let EMFILE: I64 = 24
+let ENOSPC: I64 = 28
+let ESPIPE: I64 = 29
+let EPIPE: I64 = 32
+let ERANGE: I64 = 34
+let ENOSYS: I64 = 38
+let ENOTEMPTY: I64 = 39
+
+let SysWrite: I64 = 1
+let SysGetpid: I64 = 39
+let SysExit: I64 = 60
+
+// Turns on `syscall`: the entry point, the segments and the flags that are cleared on entry.
+fn Init() {
+    Hw.Wrmsr(0xC0000080, Hw.Rdmsr(0xC0000080) | 1) // EFER.SCE
+    Hw.Wrmsr(0xC0000081, Hw.Shl(0x10, 48) | Hw.Shl(0x08, 32)) // STAR
+    Hw.Wrmsr(0xC0000082, Hw.Response(Hw.ZvSyscallEntry())) // LSTAR
+    Hw.Wrmsr(0xC0000084, 0x700) // SFMASK: no interrupts, no direction flag, no trap flag
+}
+
+// The address space of the running process: a copy of a user buffer into the kernel.
+fn CopyFromUser(dst: I64, src: I64, len: I64) -> Bool {
+    unsafe {
+        let space: I64 = (*Proc.At(Sched.Current())).Space
+        mut i: I64 = 0
+        while (i < len) {
+            let phys: I64 = Vmm.Translate(space, src + i)
+            if (phys < 0) { return false }
+            Hw.Wr8(dst + i, Hw.Rd8(Pmm.Virt(phys)))
+            i += 1
+        }
+        true
+    }
+}
+
+// Handles one call: the frame of the caller in, the frame to go on with out.
+fn Dispatch(frame: I64) -> I64 {
+    unsafe {
+        let nr: I64 = Hw.Rd64(frame + ROax)
+        mut result: I64 = 0 - ENOSYS
+        if (nr == SysWrite) {
+            result = sysWrite(Hw.Rd64(frame + RRdi), Hw.Rd64(frame + RRsi), Hw.Rd64(frame + RRdx))
+        } else if (nr == SysGetpid) {
+            result = (*Proc.At(Sched.Current())).Pid
+        } else if (nr == SysExit) {
+            Sched.Exit(Hw.Rd64(frame + RRdi))
+            return Sched.Schedule(frame)
+        }
+        Hw.Wr64(frame + ROax, result)
+        frame
+    }
+}
+
+fn sysWrite(fd: I64, buf: I64, count: I64) -> I64 {
+    unsafe {
+        if (fd != 1 && fd != 2) { return 0 - EBADF }
+        mut i: I64 = 0
+        while (i < count) {
+            let phys: I64 = Vmm.Translate((*Proc.At(Sched.Current())).Space, buf + i)
+            if (phys < 0) { return 0 - EFAULT }
+            Serial.PutChar(Hw.Rd8(Pmm.Virt(phys)))
+            i += 1
+        }
+        count
+    }
+}
