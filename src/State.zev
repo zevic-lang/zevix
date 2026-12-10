@@ -25,6 +25,18 @@ struct Kernel {
     mut Idle: I64 = 0 // the process that runs when nothing else can
     mut NextPid: I64 = 1
 
+    // the terminal (Tty)
+    mut TtyIn: I64 = 0 // finished lines waiting to be read: a ring of 4096 bytes
+    mut TtyHead: I64 = 0
+    mut TtyTail: I64 = 0
+    mut TtyLine: I64 = 0 // the line being typed (256 bytes)
+    mut TtyLineLen: I64 = 0
+    mut TtyEof: I64 = 0 // set after Ctrl-D on an empty line: the next read returns 0
+    mut TtyShift: I64 = 0
+    mut TtyCtrl: I64 = 0
+    mut TtyCaps: I64 = 0
+    mut FgPid: I64 = 0 // the process that Ctrl-C ends
+
     // files (Vfs)
     mut Root: I64 = 0 // the root directory
     mut NextIno: I64 = 0

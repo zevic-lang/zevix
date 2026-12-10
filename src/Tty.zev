@@ -1,0 +1,182 @@
+module Kernel.Tty
+
+// The terminal: input from the serial port and the PS/2 keyboard, with the editing of a line (echo, Backspace,
+// Ctrl-C, Ctrl-D), and output to the serial port. A read returns when a whole line has been typed.
+
+import Kernel.Heap as Heap
+import Kernel.Hw as Hw
+import Kernel.Sched as Sched
+import Kernel.Serial as Serial
+import Kernel.State as State
+
+let Chan: I64 = 1 // what a process that waits for input is blocked on
+let RingSize: I64 = 4096
+
+let Plain: String = "??1234567890-=??qwertyuiop[]??asdfghjkl;'`?\\zxcvbnm,./?*? "
+let Shifted: String = "??!@#$%^&*()_+??QWERTYUIOP{}??ASDFGHJKL:\"~?|ZXCVBNM<>??*? "
+
+fn Init() {
+    unsafe {
+        (*State.K()).TtyIn = Heap.Alloc(RingSize)
+        (*State.K()).TtyLine = Heap.Alloc(256)
+        (*State.K()).TtyHead = 0
+        (*State.K()).TtyTail = 0
+        (*State.K()).TtyLineLen = 0
+        // interrupts of the serial port: data received
+        Hw.Out8(Serial.Com1 + 1, 1)
+        Hw.Out8(0x21, 0xEC) // the timer, the keyboard and the serial port
+    }
+}
+
+// ---- output ----
+fn Put(c: I64) {
+    if (c == 10) { Serial.PutChar(13) }
+    Serial.PutChar(c)
+}
+
+fn Write(buf: I64, len: I64) {
+    mut i: I64 = 0
+    while (i < len) {
+        Put(Hw.Rd8(buf + i))
+        i += 1
+    }
+}
+
+// ---- input ----
+fn ringPush(c: I64) {
+    unsafe {
+        let next: I64 = ((*State.K()).TtyTail + 1) % RingSize
+        if (next == (*State.K()).TtyHead) { return }
+        Hw.Wr8((*State.K()).TtyIn + (*State.K()).TtyTail, c)
+        (*State.K()).TtyTail = next
+    }
+}
+
+// How many bytes can be read now.
+fn Available() -> I64 {
+    unsafe {
+        ((*State.K()).TtyTail - (*State.K()).TtyHead + RingSize) % RingSize
+    }
+}
+
+fn HasEof() -> Bool {
+    unsafe {
+        (*State.K()).TtyEof != 0
+    }
+}
+
+fn ClearEof() {
+    unsafe {
+        (*State.K()).TtyEof = 0
+    }
+}
+
+// Takes up to `len` bytes of the lines that are waiting, to the kernel buffer. Stops after a newline.
+fn Read(buf: I64, len: I64) -> I64 {
+    unsafe {
+        mut n: I64 = 0
+        while (n < len && Available() > 0) {
+            let c: I64 = Hw.Rd8((*State.K()).TtyIn + (*State.K()).TtyHead)
+            (*State.K()).TtyHead = ((*State.K()).TtyHead + 1) % RingSize
+            Hw.Wr8(buf + n, c)
+            n += 1
+            if (c == 10) { return n }
+        }
+        n
+    }
+}
+
+// A character that was typed (from either source).
+fn Input(c0: I64) {
+    unsafe {
+        mut c: I64 = c0
+        if (c == 13) { c = 10 }
+        if (c == 3) {
+            // Ctrl-C: the program in front is killed
+            Put(94)
+            Put(67)
+            Put(10)
+            (*State.K()).TtyLineLen = 0
+            if ((*State.K()).FgPid > 1) { Sched.Kill((*State.K()).FgPid, 130) }
+            return
+        }
+        if (c == 4) {
+            if ((*State.K()).TtyLineLen == 0) {
+                (*State.K()).TtyEof = 1
+                Sched.Wake(Chan)
+            }
+            return
+        }
+        if (c == 127 || c == 8) {
+            if ((*State.K()).TtyLineLen > 0) {
+                (*State.K()).TtyLineLen -= 1
+                Put(8)
+                Put(32)
+                Put(8)
+            }
+            return
+        }
+        if (c == 10) {
+            Put(10)
+            mut i: I64 = 0
+            while (i < (*State.K()).TtyLineLen) {
+                ringPush(Hw.Rd8((*State.K()).TtyLine + i))
+                i += 1
+            }
+            ringPush(10)
+            (*State.K()).TtyLineLen = 0
+            Sched.Wake(Chan)
+            return
+        }
+        if (c >= 32 && c < 127 && (*State.K()).TtyLineLen < 255) {
+            Hw.Wr8((*State.K()).TtyLine + (*State.K()).TtyLineLen, c)
+            (*State.K()).TtyLineLen += 1
+            Put(c)
+        }
+    }
+}
+
+// A scancode of the PS/2 keyboard (set 1).
+fn Scancode(code: I64) {
+    unsafe {
+        let release: Bool = (code & 0x80) != 0
+        let k: I64 = code & 0x7F
+        if (k == 0x2A || k == 0x36) {
+            (*State.K()).TtyShift = if (release) { 0 } else { 1 }
+            return
+        }
+        if (k == 0x1D) {
+            (*State.K()).TtyCtrl = if (release) { 0 } else { 1 }
+            return
+        }
+        if (release) { return }
+        if (k == 0x3A) {
+            (*State.K()).TtyCaps = 1 - (*State.K()).TtyCaps
+            return
+        }
+        if (k == 0x0E) { Input(127)
+            return }
+        if (k == 0x1C) { Input(10)
+            return }
+        if (k == 0x0F) { Input(32)
+            return }
+        if (k >= Plain.Len()) { return }
+        mut c: I64 = if ((*State.K()).TtyShift != 0) { Shifted.ByteAt(k).ToI64() } else { Plain.ByteAt(k).ToI64() }
+        if ((*State.K()).TtyCaps != 0 && c >= 97 && c <= 122) { c -= 32 }
+        else if ((*State.K()).TtyCaps != 0 && c >= 65 && c <= 90 && (*State.K()).TtyShift != 0) { c += 32 }
+        if ((*State.K()).TtyCtrl != 0) {
+            if (c >= 97 && c <= 122) { c -= 96 }
+            else if (c >= 65 && c <= 90) { c -= 64 }
+        }
+        Input(c)
+    }
+}
+
+// The interrupt of the serial port: every byte that came in.
+fn SerialIrq() {
+    mut c: I64 = Serial.GetChar()
+    while (c >= 0) {
+        Input(c)
+        c = Serial.GetChar()
+    }
+}
