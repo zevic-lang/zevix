@@ -1,0 +1,119 @@
+module Kernel.Pipe
+
+// A pipe: a ring of bytes in the heap with a reader side and a writer side. A process that finds it empty (or
+// full) is blocked on the address of the pipe.
+
+import Kernel.Heap as Heap
+import Kernel.Hw as Hw
+import Kernel.Sched as Sched
+import Zevic.Unsafe
+
+let Size: I64 = 4096
+
+struct Pipe {
+    mut Buf: I64 = 0
+    mut Head: I64 = 0
+    mut Tail: I64 = 0
+    mut Readers: I64 = 1
+    mut Writers: I64 = 1
+}
+
+fn At(addr: I64) -> *Pipe {
+    unsafe { Unsafe.At<Pipe>(addr.ToU64Wrap()) }
+}
+
+fn New() -> I64 {
+    unsafe {
+        let a: I64 = Heap.Alloc(48)
+        if (a == 0) { return 0 }
+        let b: I64 = Heap.Alloc(Size)
+        if (b == 0) {
+            Heap.Free(a)
+            return 0
+        }
+        (*At(a)).Buf = b
+        (*At(a)).Readers = 1
+        (*At(a)).Writers = 1
+        a
+    }
+}
+
+fn Count(a: I64) -> I64 {
+    unsafe {
+        ((*At(a)).Tail - (*At(a)).Head + Size) % Size
+    }
+}
+
+fn HasWriters(a: I64) -> Bool {
+    unsafe {
+        (*At(a)).Writers > 0
+    }
+}
+
+fn HasReaders(a: I64) -> Bool {
+    unsafe {
+        (*At(a)).Readers > 0
+    }
+}
+
+// Takes up to `len` bytes into the kernel buffer. Returns how many (0 if there are none now).
+fn Read(a: I64, buf: I64, len: I64) -> I64 {
+    unsafe {
+        let p: *Pipe = At(a)
+        mut n: I64 = 0
+        while (n < len && (*p).Head != (*p).Tail) {
+            Hw.Wr8(buf + n, Hw.Rd8((*p).Buf + (*p).Head))
+            (*p).Head = ((*p).Head + 1) % Size
+            n += 1
+        }
+        if (n > 0) { Sched.Wake(a) }
+        n
+    }
+}
+
+// Puts as many bytes as fit. Returns how many.
+fn Write(a: I64, buf: I64, len: I64) -> I64 {
+    unsafe {
+        let p: *Pipe = At(a)
+        mut n: I64 = 0
+        while (n < len && ((*p).Tail + 1) % Size != (*p).Head) {
+            Hw.Wr8((*p).Buf + (*p).Tail, Hw.Rd8(buf + n))
+            (*p).Tail = ((*p).Tail + 1) % Size
+            n += 1
+        }
+        if (n > 0) { Sched.Wake(a) }
+        n
+    }
+}
+
+fn release(a: I64) {
+    unsafe {
+        if ((*At(a)).Readers == 0 && (*At(a)).Writers == 0) {
+            Heap.Free((*At(a)).Buf)
+            Heap.Free(a)
+        } else {
+            Sched.Wake(a)
+        }
+    }
+}
+
+fn CloseRead(a: I64) {
+    unsafe {
+        (*At(a)).Readers -= 1
+        release(a)
+    }
+}
+
+fn CloseWrite(a: I64) {
+    unsafe {
+        (*At(a)).Writers -= 1
+        release(a)
+    }
+}
+
+// A new descriptor on the same side (dup, fork).
+fn Hold(a: I64, write: Bool) {
+    unsafe {
+        if (write) { (*At(a)).Writers += 1 } else { (*At(a)).Readers += 1 }
+    }
+}

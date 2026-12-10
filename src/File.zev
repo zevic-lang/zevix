@@ -1,0 +1,142 @@
+module Kernel.File
+
+// An open file: a node and a position, shared by the descriptors that were made by dup and fork. Every process has
+// a table of MaxFiles descriptors that point to open files.
+
+import Kernel.Heap as Heap
+import Kernel.Hw as Hw
+import Kernel.Pipe as Pipe
+import Kernel.Proc as Proc
+import Kernel.Vfs as Vfs
+import Zevic.Unsafe
+
+let KNode: I64 = 0
+let KPipeRead: I64 = 1
+let KPipeWrite: I64 = 2
+
+let ORead: I64 = 0
+let OWrite: I64 = 1
+let ORdwr: I64 = 2
+let OCreat: I64 = 0x40
+let OExcl: I64 = 0x80
+let OTrunc: I64 = 0x200
+let OAppend: I64 = 0x400
+let ODirectory: I64 = 0x10000
+
+struct File {
+    mut Kind: I64 = 0
+    mut Node: I64 = 0 // a vnode, or a pipe
+    mut Pos: I64 = 0
+    mut Flags: I64 = 0
+    mut Refs: I64 = 1
+}
+
+fn At(addr: I64) -> *File {
+    unsafe { Unsafe.At<File>(addr.ToU64Wrap()) }
+}
+
+fn New(kind: I64, node: I64, flags: I64) -> I64 {
+    unsafe {
+        let a: I64 = Heap.Alloc(48)
+        if (a == 0) { return 0 }
+        let f: *File = At(a)
+        (*f).Kind = kind
+        (*f).Node = node
+        (*f).Flags = flags
+        (*f).Refs = 1
+        if (kind == KNode) { (*Vfs.At(node)).Refs += 1 }
+        a
+    }
+}
+
+fn Hold(a: I64) {
+    unsafe {
+        (*At(a)).Refs += 1
+    }
+}
+
+// One descriptor less. The last one closes the file.
+fn Release(a: I64) {
+    unsafe {
+        let f: *File = At(a)
+        (*f).Refs -= 1
+        if ((*f).Refs > 0) { return }
+        if ((*f).Kind == KNode) {
+            (*Vfs.At((*f).Node)).Refs -= 1
+        } else if ((*f).Kind == KPipeRead) {
+            Pipe.CloseRead((*f).Node)
+        } else {
+            Pipe.CloseWrite((*f).Node)
+        }
+        Heap.Free(a)
+    }
+}
+
+// ---- the table of a process ----
+fn Table(p: I64) -> I64 {
+    unsafe {
+        (*Proc.At(p)).Files
+    }
+}
+
+fn InitTable(p: I64) {
+    unsafe {
+        (*Proc.At(p)).Files = Heap.Alloc(Proc.MaxFiles * 8)
+    }
+}
+
+// The open file of a descriptor, or 0.
+fn Get(p: I64, fd: I64) -> I64 {
+    if (fd < 0 || fd >= Proc.MaxFiles || Table(p) == 0) { return 0 }
+    Hw.Rd64(Table(p) + fd * 8)
+}
+
+// Puts an open file in the lowest free descriptor from `from`. Returns the descriptor, or -1.
+fn Install(p: I64, file: I64, from: I64) -> I64 {
+    mut fd: I64 = from
+    while (fd < Proc.MaxFiles) {
+        if (Hw.Rd64(Table(p) + fd * 8) == 0) {
+            Hw.Wr64(Table(p) + fd * 8, file)
+            return fd
+        }
+        fd += 1
+    }
+    -1
+}
+
+fn Close(p: I64, fd: I64) -> Bool {
+    let f: I64 = Get(p, fd)
+    if (f == 0) { return false }
+    Hw.Wr64(Table(p) + fd * 8, 0)
+    Release(f)
+    true
+}
+
+// All descriptors of a process (it ended).
+fn CloseAll(p: I64) {
+    unsafe {
+        if (Table(p) == 0) { return }
+        mut fd: I64 = 0
+        while (fd < Proc.MaxFiles) {
+            let f: I64 = Hw.Rd64(Table(p) + fd * 8)
+            if (f != 0) { Release(f) }
+            fd += 1
+        }
+        Heap.Free(Table(p))
+        (*Proc.At(p)).Files = 0
+    }
+}
+
+// The child gets the same open files as the parent.
+fn CopyTable(parent: I64, child: I64) {
+    InitTable(child)
+    mut fd: I64 = 0
+    while (fd < Proc.MaxFiles) {
+        let f: I64 = Hw.Rd64(Table(parent) + fd * 8)
+        if (f != 0) {
+            Hold(f)
+            Hw.Wr64(Table(child) + fd * 8, f)
+        }
+        fd += 1
+    }
+}
