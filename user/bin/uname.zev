@@ -1,0 +1,23 @@
+module Uname
+
+import User.Sys as Sys
+
+fn Run(argc: I64, argv: I64) -> I64 {
+    let b: I64 = Sys.Mem(0)
+    let _: I64 = Sys.Uname(b)
+    Sys.PrintStr(1, b)
+    if (argc > 1 && Sys.EqLit(Sys.Rd64(argv + 8), "-a")) {
+        mut i: I64 = 1
+        while (i < 5) {
+            Sys.Print(1, " ")
+            Sys.PrintStr(1, b + i * 65)
+            i += 1
+        }
+    }
+    Sys.Print(1, "\n")
+    0
+}
+
+export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+    Run(argc.ToI64(), argv.ToI64()).ToCLongLong()
+}

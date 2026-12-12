@@ -1,0 +1,15 @@
+module Pwd
+
+import User.Sys as Sys
+
+fn Run(argc: I64, argv: I64) -> I64 {
+    let b: I64 = Sys.Mem(0)
+    if (Sys.Getcwd(b, 1000) < 0) { return 1 }
+    Sys.PrintStr(1, b)
+    Sys.Print(1, "\n")
+    0
+}
+
+export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+    Run(argc.ToI64(), argv.ToI64()).ToCLongLong()
+}

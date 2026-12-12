@@ -1,0 +1,27 @@
+module Mkdir
+
+import User.Sys as Sys
+
+fn Run(argc: I64, argv: I64) -> I64 {
+    if (argc < 2) {
+        Sys.Print(2, "usage: mkdir DIRECTORY...\n")
+        return 1
+    }
+    mut status: I64 = 0
+    mut i: I64 = 1
+    while (i < argc) {
+        let a: I64 = Sys.Rd64(argv + i * 8)
+        if (Sys.Mkdir(a, 0x1ED) < 0) {
+            Sys.Print(2, "mkdir: cannot create ")
+            Sys.PrintStr(2, a)
+            Sys.Print(2, "\n")
+            status = 1
+        }
+        i += 1
+    }
+    status
+}
+
+export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+    Run(argc.ToI64(), argv.ToI64()).ToCLongLong()
+}

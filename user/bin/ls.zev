@@ -1,0 +1,60 @@
+module Ls
+
+import User.Sys as Sys
+
+// ls [-l] [directory]: the names in a directory, a "/" after a directory; with -l the size in front.
+fn Run(argc: I64, argv: I64) -> I64 {
+    mut long: Bool = false
+    mut dir: I64 = Sys.Put(Sys.Mem(8192), ".")
+    mut i: I64 = 1
+    while (i < argc) {
+        let a: I64 = Sys.Rd64(argv + i * 8)
+        if (Sys.EqLit(a, "-l")) { long = true } else { dir = a }
+        i += 1
+    }
+    let fd: I64 = Sys.Open(dir, Sys.ORead | Sys.ODirectory, 0)
+    if (fd < 0) {
+        Sys.Print(2, "ls: cannot open ")
+        Sys.PrintStr(2, dir)
+        Sys.Print(2, "\n")
+        return 1
+    }
+    let buf: I64 = Sys.Mem(0)
+    let path: I64 = Sys.Mem(4096)
+    let st: I64 = Sys.Mem(4608)
+    mut going: Bool = true
+    while (going) {
+        let n: I64 = Sys.Getdents(fd, buf, 4000)
+        if (n <= 0) {
+            going = false
+        } else {
+            mut off: I64 = 0
+            while (off < n) {
+                let rec: I64 = Sys.Rd8(buf + off + 16) + Sys.Rd8(buf + off + 17) * 256
+                let kind: I64 = Sys.Rd8(buf + off + 18)
+                let name: I64 = buf + off + 19
+                if (long) {
+                    // the path: directory / name
+                    let dl: I64 = Sys.Len(dir)
+                    Sys.Copy(path, dir, dl)
+                    Sys.Wr8(path + dl, 47)
+                    Sys.Copy(path + dl + 1, name, Sys.Len(name) + 1)
+                    let size: I64 = if (Sys.Stat(path, st) == 0) { Sys.Rd64(st + 48) } else { 0 }
+                    Sys.Print(1, if (kind == 4) { "d " } else { "- " })
+                    Sys.PrintDec(1, size)
+                    Sys.Print(1, "\t")
+                }
+                Sys.PrintStr(1, name)
+                if (kind == 4) { Sys.Print(1, "/") }
+                Sys.Print(1, "\n")
+                off += rec
+            }
+        }
+    }
+    let _: I64 = Sys.Close(fd)
+    0
+}
+
+export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+    Run(argc.ToI64(), argv.ToI64()).ToCLongLong()
+}

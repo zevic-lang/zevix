@@ -1,0 +1,28 @@
+module Kill
+
+import User.Sys as Sys
+
+// kill [-SIGNAL] PID
+fn Run(argc: I64, argv: I64) -> I64 {
+    if (argc < 2) {
+        Sys.Print(2, "usage: kill [-SIGNAL] PID\n")
+        return 1
+    }
+    mut sig: I64 = 15
+    mut i: I64 = 1
+    let first: I64 = Sys.Rd64(argv + 8)
+    if (Sys.Rd8(first) == 45) {
+        sig = Sys.Atoi(first + 1)
+        i = 2
+    }
+    if (i >= argc) { return 1 }
+    if (Sys.Kill(Sys.Atoi(Sys.Rd64(argv + i * 8)), sig) < 0) {
+        Sys.Print(2, "kill: no such process\n")
+        return 1
+    }
+    0
+}
+
+export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+    Run(argc.ToI64(), argv.ToI64()).ToCLongLong()
+}

@@ -2,9 +2,13 @@ module Hello
 
 import User.Sys as Sys
 
-export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+fn Run(argc: I64, argv: I64) -> I64 {
     Sys.Print(1, "hello from a program of Zevix, pid ")
     Sys.PrintDec(1, Sys.Getpid())
     Sys.Print(1, "\n")
-    0.ToCLongLong()
+    0
+}
+
+export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+    Run(argc.ToI64(), argv.ToI64()).ToCLongLong()
 }

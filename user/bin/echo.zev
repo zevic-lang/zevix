@@ -1,0 +1,23 @@
+module Echo
+
+import User.Sys as Sys
+
+fn Run(argc: I64, argv: I64) -> I64 {
+    mut i: I64 = 1
+    mut newline: Bool = true
+    if (argc > 1 && Sys.EqLit(Sys.Rd64(argv + 8), "-n")) {
+        newline = false
+        i = 2
+    }
+    while (i < argc) {
+        if (i > 1 && (newline || i > 2)) { Sys.Print(1, " ") }
+        Sys.PrintStr(1, Sys.Rd64(argv + i * 8))
+        i += 1
+    }
+    if (newline) { Sys.Print(1, "\n") }
+    0
+}
+
+export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+    Run(argc.ToI64(), argv.ToI64()).ToCLongLong()
+}

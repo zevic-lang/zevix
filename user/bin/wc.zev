@@ -1,0 +1,69 @@
+module Wc
+
+import User.Sys as Sys
+
+// wc [FILE...]: lines, words and bytes (of the input with no file).
+fn count(fd: I64, name: I64) {
+    let buf: I64 = Sys.Mem(0)
+    mut lines: I64 = 0
+    mut words: I64 = 0
+    mut bytes: I64 = 0
+    mut inWord: Bool = false
+    mut going: Bool = true
+    while (going) {
+        let n: I64 = Sys.Read(fd, buf, 4096)
+        if (n <= 0) {
+            going = false
+        } else {
+            mut i: I64 = 0
+            while (i < n) {
+                let c: I64 = Sys.Rd8(buf + i)
+                if (c == 10) { lines += 1 }
+                if (c == 32 || c == 10 || c == 9) {
+                    inWord = false
+                } else if (!inWord) {
+                    inWord = true
+                    words += 1
+                }
+                i += 1
+            }
+            bytes += n
+        }
+    }
+    Sys.PrintDec(1, lines)
+    Sys.Print(1, " ")
+    Sys.PrintDec(1, words)
+    Sys.Print(1, " ")
+    Sys.PrintDec(1, bytes)
+    if (name != 0) {
+        Sys.Print(1, " ")
+        Sys.PrintStr(1, name)
+    }
+    Sys.Print(1, "\n")
+}
+
+fn Run(argc: I64, argv: I64) -> I64 {
+    if (argc < 2) {
+        count(0, 0)
+        return 0
+    }
+    mut i: I64 = 1
+    while (i < argc) {
+        let a: I64 = Sys.Rd64(argv + i * 8)
+        let fd: I64 = Sys.Open(a, Sys.ORead, 0)
+        if (fd < 0) {
+            Sys.Print(2, "wc: cannot open ")
+            Sys.PrintStr(2, a)
+            Sys.Print(2, "\n")
+        } else {
+            count(fd, a)
+            let _: I64 = Sys.Close(fd)
+        }
+        i += 1
+    }
+    0
+}
+
+export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+    Run(argc.ToI64(), argv.ToI64()).ToCLongLong()
+}

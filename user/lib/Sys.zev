@@ -234,3 +234,11 @@ fn Atoi(s: I64) -> I64 {
 fn Foreground(pid: I64) {
     let _: I64 = Ioctl(0, 0x5410, pid)
 }
+
+fn Fillz(addr: I64, n: I64) {
+    mut i: I64 = 0
+    while (i < n) {
+        Wr8(addr + i, 0)
+        i += 1
+    }
+}

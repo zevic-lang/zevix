@@ -1,0 +1,195 @@
+module Sh
+
+// The shell: runs the commands of lines typed at the terminal. Words are separated by spaces; `|` connects the
+// output of a command to the input of the next, `<` `>` `>>` redirect files. Built in: cd, exit.
+
+import User.Sys as Sys
+
+let Line: I64 = 0 // the line: 512 bytes
+let Words: I64 = 512 // the words, copied here: 2048 bytes
+let Cmds: I64 = 2560 // up to 8 commands of 192 bytes: argv (16 words), argc, in, out, append
+let Pipes: I64 = 4200 // fds of the pipes: 8 bytes each
+let Path: I64 = 4400
+
+fn cmd(i: I64) -> I64 {
+    Sys.Mem(Cmds + i * 192)
+}
+
+// Copies the word that starts at `p` to the arena at `at`. Returns the position after the word in the line.
+fn word(p: I64, at: I64) -> I64 {
+    mut n: I64 = 0
+    mut c: I64 = Sys.Rd8(p)
+    while (c != 0 && c != 32 && c != 9 && c != 124 && c != 60 && c != 62) {
+        Sys.Wr8(at + n, c)
+        n += 1
+        c = Sys.Rd8(p + n)
+    }
+    Sys.Wr8(at + n, 0)
+    p + n
+}
+
+// Splits the line into commands. Returns how many, or -1 for a mistake.
+fn parse() -> I64 {
+    mut n: I64 = 0
+    mut arena: I64 = Sys.Mem(Words)
+    mut p: I64 = Sys.Mem(Line)
+    Sys.Fillz(cmd(0), 192)
+    while (true) {
+        let c: I64 = Sys.Rd8(p)
+        if (c == 0) { break }
+        if (c == 32 || c == 9) {
+            p += 1
+        } else if (c == 124) {
+            n += 1
+            if (n >= 8) { return -1 }
+            Sys.Fillz(cmd(n), 192)
+            p += 1
+        } else if (c == 60 || c == 62) {
+            mut append: Bool = false
+            p += 1
+            if (c == 62 && Sys.Rd8(p) == 62) {
+                append = true
+                p += 1
+            }
+            while (Sys.Rd8(p) == 32) {
+                p += 1
+            }
+            let w: I64 = arena
+            p = word(p, w)
+            arena += Sys.Len(w) + 1
+            if (Sys.Len(w) == 0) { return -1 }
+            if (c == 60) { Sys.Wr64(cmd(n) + 136, w) } else {
+                Sys.Wr64(cmd(n) + 144, w)
+                Sys.Wr64(cmd(n) + 152, if (append) { 1 } else { 0 })
+            }
+        } else {
+            let w: I64 = arena
+            p = word(p, w)
+            arena += Sys.Len(w) + 1
+            let argc: I64 = Sys.Rd64(cmd(n) + 128)
+            if (argc >= 15) { return -1 }
+            Sys.Wr64(cmd(n) + argc * 8, w)
+            Sys.Wr64(cmd(n) + 128, argc + 1)
+        }
+    }
+    if (Sys.Rd64(cmd(n) + 128) == 0) {
+        if (n == 0) { return 0 }
+        return -1
+    }
+    n + 1
+}
+
+// In the child: redirects, then runs the program. Never returns.
+fn child(i: I64, count: I64) {
+    let c: I64 = cmd(i)
+    if (i > 0) { let _: I64 = Sys.Dup2(Sys.Rd32(Sys.Mem(Pipes) + (i - 1) * 8), 0) }
+    if (i < count - 1) { let _: I64 = Sys.Dup2(Sys.Rd32(Sys.Mem(Pipes) + i * 8 + 4), 1) }
+    mut k: I64 = 0
+    while (k < count - 1) {
+        let _: I64 = Sys.Close(Sys.Rd32(Sys.Mem(Pipes) + k * 8))
+        let _: I64 = Sys.Close(Sys.Rd32(Sys.Mem(Pipes) + k * 8 + 4))
+        k += 1
+    }
+    let inf: I64 = Sys.Rd64(c + 136)
+    let outf: I64 = Sys.Rd64(c + 144)
+    if (inf != 0) {
+        let fd: I64 = Sys.Open(inf, Sys.ORead, 0)
+        if (fd < 0) {
+            Sys.Print(2, "sh: cannot open the input file\n")
+            Sys.Exit(1)
+        }
+        let _: I64 = Sys.Dup2(fd, 0)
+        let _: I64 = Sys.Close(fd)
+    }
+    if (outf != 0) {
+        let flags: I64 = Sys.OWrite | Sys.OCreat | (if (Sys.Rd64(c + 152) != 0) { Sys.OAppend } else { Sys.OTrunc })
+        let fd: I64 = Sys.Open(outf, flags, 0x1A4)
+        if (fd < 0) {
+            Sys.Print(2, "sh: cannot open the output file\n")
+            Sys.Exit(1)
+        }
+        let _: I64 = Sys.Dup2(fd, 1)
+        let _: I64 = Sys.Close(fd)
+    }
+    let name: I64 = Sys.Rd64(c)
+    mut path: I64 = name
+    mut slash: Bool = false
+    mut j: I64 = 0
+    while (Sys.Rd8(name + j) != 0) {
+        if (Sys.Rd8(name + j) == 47) { slash = true }
+        j += 1
+    }
+    if (!slash) {
+        path = Sys.Mem(Path)
+        let _: I64 = Sys.Put(path, "/bin/")
+        Sys.Copy(path + 5, name, Sys.Len(name) + 1)
+    }
+    let _: I64 = Sys.Execve(path, c)
+    Sys.Print(2, "sh: not found: ")
+    Sys.PrintStr(2, name)
+    Sys.Print(2, "\n")
+    Sys.Exit(127)
+}
+
+fn runLine(count: I64) {
+    // pipes
+    mut k: I64 = 0
+    while (k < count - 1) {
+        if (Sys.Pipe(Sys.Mem(Pipes) + k * 8) < 0) {
+            Sys.Print(2, "sh: cannot make a pipe\n")
+            return
+        }
+        k += 1
+    }
+    mut i: I64 = 0
+    mut started: I64 = 0
+    while (i < count) {
+        let pid: I64 = Sys.Fork()
+        if (pid == 0) { child(i, count) }
+        if (pid > 0) {
+            started += 1
+            if (i == 0) { Sys.Foreground(pid) }
+        }
+        i += 1
+    }
+    k = 0
+    while (k < count - 1) {
+        let _: I64 = Sys.Close(Sys.Rd32(Sys.Mem(Pipes) + k * 8))
+        let _: I64 = Sys.Close(Sys.Rd32(Sys.Mem(Pipes) + k * 8 + 4))
+        k += 1
+    }
+    while (started > 0) {
+        let _: I64 = Sys.Wait4(-1, 0, 0)
+        started -= 1
+    }
+    Sys.Foreground(0)
+}
+
+fn Run(argc: I64, argv: I64) -> I64 {
+    Sys.Print(1, "Zevix shell. Try: ls /bin, cat /etc/motd, echo hi | wc\n")
+    while (true) {
+        Sys.Print(1, "zevix# ")
+        let n: I64 = Sys.Read(0, Sys.Mem(Line), 500)
+        if (n <= 0) { break }
+        Sys.Wr8(Sys.Mem(Line) + n, 0)
+        if (n > 0 && Sys.Rd8(Sys.Mem(Line) + n - 1) == 10) { Sys.Wr8(Sys.Mem(Line) + n - 1, 0) }
+        let count: I64 = parse()
+        if (count < 0) {
+            Sys.Print(2, "sh: syntax error\n")
+        } else if (count > 0) {
+            let first: I64 = Sys.Rd64(cmd(0))
+            if (count == 1 && Sys.EqLit(first, "exit")) { break }
+            if (count == 1 && Sys.EqLit(first, "cd")) {
+                let target: I64 = if (Sys.Rd64(cmd(0) + 128) > 1) { Sys.Rd64(cmd(0) + 8) } else { Sys.Put(Sys.Mem(Path), "/") }
+                if (Sys.Chdir(target) < 0) { Sys.Print(2, "cd: no such directory\n") }
+            } else {
+                runLine(count)
+            }
+        }
+    }
+    0
+}
+
+export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+    Run(argc.ToI64(), argv.ToI64()).ToCLongLong()
+}
