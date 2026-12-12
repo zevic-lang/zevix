@@ -38,6 +38,19 @@ struct Kernel {
     mut TtyCaps: I64 = 0
     mut FgPid: I64 = 0 // the process that Ctrl-C ends
 
+    // the screen (Fb)
+    mut FbOn: I64 = 0
+    mut FbAddr: I64 = 0
+    mut FbWidth: I64 = 0
+    mut FbHeight: I64 = 0
+    mut FbPitch: I64 = 0
+    mut FbCols: I64 = 0
+    mut FbRows: I64 = 0
+    mut FbCx: I64 = 0
+    mut FbCy: I64 = 0
+    mut FbFg: I64 = 0
+    mut FbBg: I64 = 0
+
     // files (Vfs)
     mut Root: I64 = 0 // the root directory
     mut NextIno: I64 = 0

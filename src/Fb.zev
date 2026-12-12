@@ -1,0 +1,158 @@
+module Kernel.Fb
+
+// The text on the screen: the framebuffer that Limine sets up, with an 8x8 font drawn at double size (16x16
+// cells), a cursor, and scrolling. A character goes here and to the serial port both. Without a framebuffer
+// nothing is drawn.
+
+import Kernel.Hw as Hw
+import Kernel.State as State
+
+let Cell: I64 = 16
+
+// The 8x8 font of the characters 32 to 126, eight bytes a character, two hex digits a byte.
+// (font8x8_basic by Daniel Hepper, public domain; the bit 0 of a byte is the left pixel.)
+let Font: String = "0000000000000000183C3C1818001800363600000000000036367F367F3636000C3E031E301F0C00006333180C6663001C361C6E3B336E000606030000000000180C0606060C1800060C1818180C060000663CFF3C660000000C0C3F0C0C000000000000000C0C060000003F0000000000000000000C0C006030180C060301003E63737B6F673E000C0E0C0C0C0C3F001E33301C06333F001E33301C30331E00383C36337F3078003F031F3030331E001C06031F33331E003F3330180C0C0C001E33331E33331E001E33333E30180E00000C0C00000C0C00000C0C00000C0C06180C0603060C180000003F00003F0000060C1830180C06001E3330180C000C003E637B7B7B031E000C1E33333F3333003F66663E66663F003C66030303663C001F36666666361F007F46161E16467F007F46161E16060F003C66030373667C003333333F333333001E0C0C0C0C0C1E007830303033331E006766361E366667000F06060646667F0063777F7F6B63630063676F7B736363001C36636363361C003F66663E06060F001E3333333B1E38003F66663E366667001E33070E38331E003F2D0C0C0C0C1E003333333333333F0033333333331E0C006363636B7F7763006363361C1C3663003333331E0C0C1E007F6331184C667F001E06060606061E0003060C18306040001E18181818181E00081C36630000000000000000000000FF0C0C18000000000000001E303E336E000706063E66663B0000001E3303331E003830303E33336E0000001E333F031E001C36060F06060F0000006E33333E301F0706366E666667000C000E0C0C0C1E00300030303033331E070666361E3667000E0C0C0C0C0C1E000000337F7F6B630000001F333333330000001E3333331E0000003B66663E060F00006E33333E307800003B6E66060F0000003E031E301F00080C3E0C0C2C18000000333333336E0000003333331E0C000000636B7F7F3600000063361C36630000003333333E301F00003F190C263F00380C0C070C0C38001818180018181800070C0C380C0C07006E3B000000000000"
+
+fn hexValue(b: I64) -> I64 {
+    if (b >= 97) { return b - 87 }
+    if (b >= 65) { return b - 55 }
+    b - 48
+}
+
+fn Init() {
+    unsafe {
+        (*State.K()).FbFg = 0xD8DEE9
+        (*State.K()).FbBg = 0x101820
+        let resp: I64 = Hw.Response(Hw.ZvFramebuffer())
+        if (resp == 0) { return }
+        // struct limine_framebuffer_response { revision, framebuffer_count, framebuffers** }
+        if (Hw.Rd64(resp + 8) == 0) { return }
+        let fb: I64 = Hw.Rd64(Hw.Rd64(resp + 16))
+        // struct limine_framebuffer { address, width, height, pitch, bpp (u16), ... }
+        if (Hw.Rd16(fb + 32) != 32) { return }
+        (*State.K()).FbAddr = Hw.Rd64(fb)
+        (*State.K()).FbWidth = Hw.Rd64(fb + 8)
+        (*State.K()).FbHeight = Hw.Rd64(fb + 16)
+        (*State.K()).FbPitch = Hw.Rd64(fb + 24)
+        (*State.K()).FbCols = (*State.K()).FbWidth / Cell
+        (*State.K()).FbRows = (*State.K()).FbHeight / Cell
+        (*State.K()).FbOn = 1
+        Clear()
+    }
+}
+
+fn fillRect(x: I64, y: I64, w: I64, h: I64, color: I64) {
+    unsafe {
+        let base: I64 = (*State.K()).FbAddr
+        let pitch: I64 = (*State.K()).FbPitch
+        mut j: I64 = 0
+        while (j < h) {
+            mut i: I64 = 0
+            let row: I64 = base + (y + j) * pitch + x * 4
+            while (i < w) {
+                Hw.Wr32(row + i * 4, color)
+                i += 1
+            }
+            j += 1
+        }
+    }
+}
+
+fn Clear() {
+    unsafe {
+        if ((*State.K()).FbOn != 0) {
+            fillRect(0, 0, (*State.K()).FbWidth, (*State.K()).FbHeight, (*State.K()).FbBg)
+        }
+        (*State.K()).FbCx = 0
+        (*State.K()).FbCy = 0
+    }
+}
+
+fn drawGlyph(col: I64, row: I64, c: I64) {
+    unsafe {
+        let fg: I64 = (*State.K()).FbFg
+        let bg: I64 = (*State.K()).FbBg
+        let base: I64 = (*State.K()).FbAddr
+        let pitch: I64 = (*State.K()).FbPitch
+        mut idx: I64 = c - 32
+        if (idx < 0 || idx > 94) { idx = 31 }
+        let x0: I64 = col * Cell
+        let y0: I64 = row * Cell
+        mut r: I64 = 0
+        while (r < 8) {
+            let at: I64 = (idx * 8 + r) * 2
+            let bits: I64 = hexValue(Font.ByteAt(at).ToI64Wrap()) * 16 + hexValue(Font.ByteAt(at + 1).ToI64Wrap())
+            mut k: I64 = 0
+            while (k < 8) {
+                let color: I64 = if ((Hw.Shr(bits, k) & 1) != 0) { fg } else { bg }
+                let p: I64 = base + (y0 + r * 2) * pitch + (x0 + k * 2) * 4
+                Hw.Wr32(p, color)
+                Hw.Wr32(p + 4, color)
+                Hw.Wr32(p + pitch, color)
+                Hw.Wr32(p + pitch + 4, color)
+                k += 1
+            }
+            r += 1
+        }
+    }
+}
+
+fn drawCursor(on: Bool) {
+    unsafe {
+        let x: I64 = (*State.K()).FbCx * Cell
+        let y: I64 = (*State.K()).FbCy * Cell + Cell - 3
+        fillRect(x, y, Cell, 2, if (on) { (*State.K()).FbFg } else { (*State.K()).FbBg })
+    }
+}
+
+fn scroll() {
+    unsafe {
+        let base: I64 = (*State.K()).FbAddr
+        let pitch: I64 = (*State.K()).FbPitch
+        let rows: I64 = (*State.K()).FbRows
+        let bytes: I64 = (rows - 1) * Cell * pitch
+        mut i: I64 = 0
+        while (i < bytes) {
+            Hw.Wr64(base + i, Hw.Rd64(base + Cell * pitch + i))
+            i += 8
+        }
+        fillRect(0, (rows - 1) * Cell, (*State.K()).FbWidth, Cell, (*State.K()).FbBg)
+    }
+}
+
+fn newline() {
+    unsafe {
+        (*State.K()).FbCx = 0
+        let y: I64 = (*State.K()).FbCy + 1
+        if (y >= (*State.K()).FbRows) {
+            scroll()
+            (*State.K()).FbCy = (*State.K()).FbRows - 1
+        } else {
+            (*State.K()).FbCy = y
+        }
+    }
+}
+
+// One character: 10 is a new line, 8 steps back and erases, 9 goes to the next tab stop.
+fn PutChar(c: I64) {
+    unsafe {
+        if ((*State.K()).FbOn == 0) { return }
+        drawCursor(false)
+        if (c == 10) {
+            newline()
+        } else if (c == 8) {
+            if ((*State.K()).FbCx > 0) {
+                (*State.K()).FbCx -= 1
+                drawGlyph((*State.K()).FbCx, (*State.K()).FbCy, 32)
+            }
+        } else if (c == 9) {
+            let next: I64 = ((*State.K()).FbCx / 8 + 1) * 8
+            if (next >= (*State.K()).FbCols) { newline() } else { (*State.K()).FbCx = next }
+        } else if (c >= 32) {
+            drawGlyph((*State.K()).FbCx, (*State.K()).FbCy, c)
+            (*State.K()).FbCx += 1
+            if ((*State.K()).FbCx >= (*State.K()).FbCols) { newline() }
+        }
+        drawCursor(true)
+    }
+}
