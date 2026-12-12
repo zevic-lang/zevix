@@ -232,7 +232,7 @@ fn Fstat(fd: I64, buf: I64) -> I64 {
 
 fn Stat(path: I64, buf: I64) -> I64 {
     let n: I64 = pathNode(path)
-    if (n <= 0) { return nodeError(n) }
+    if (n == 0 || n == -1 || n == -2) { return nodeError(n) }
     statNode(n, buf)
 }
 
@@ -273,7 +273,7 @@ fn Mkdir(path: I64, mode: I64) -> I64 {
 fn Remove(path: I64, dir: Bool) -> I64 {
     unsafe {
         let n: I64 = pathNode(path)
-        if (n <= 0) { return nodeError(n) }
+        if (n == 0 || n == -1 || n == -2) { return nodeError(n) }
         if (n == Vfs.Root()) { return 0 - Errno.EPERM }
         let node: *Vfs.Node = Vfs.At(n)
         if (dir) {
@@ -292,7 +292,7 @@ fn Remove(path: I64, dir: Bool) -> I64 {
 fn Chdir(path: I64) -> I64 {
     unsafe {
         let n: I64 = pathNode(path)
-        if (n <= 0) { return nodeError(n) }
+        if (n == 0 || n == -1 || n == -2) { return nodeError(n) }
         if ((*Vfs.At(n)).Kind != Vfs.KDir) { return 0 - Errno.ENOTDIR }
         (*Proc.At(me())).Cwd = n
         0
