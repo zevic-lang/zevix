@@ -10,6 +10,7 @@ import Kernel.Hw as Hw
 import Kernel.State as State
 import Kernel.Exec as Exec
 import Kernel.SysFs as SysFs
+import Kernel.SysMem as SysMem
 import Kernel.SysProc as SysProc
 import Kernel.Uaccess as Uaccess
 import Kernel.Pmm as Pmm
@@ -58,6 +59,9 @@ fn Dispatch(frame: I64) -> I64 {
         else if (nr == 33) { r = SysFs.Dup2(a1, a2) }
         else if (nr == 39) { r = (*Proc.At(me)).Pid }
         else if (nr == 110) { r = (*Proc.At(me)).Ppid }
+        else if (nr == 9) { r = SysMem.Mmap(a2, a3, Hw.Rd64(frame + RR10)) }
+        else if (nr == 11) { r = SysMem.Munmap(a1, a2) }
+        else if (nr == 12) { r = SysMem.Brk(a1) }
         else if (nr == 57) { r = SysProc.Fork(frame) }
         else if (nr == 59) { r = Exec.Run(frame, a1, a2) }
         else if (nr == 61) { r = SysProc.Wait4(a1, a2, a3) }
