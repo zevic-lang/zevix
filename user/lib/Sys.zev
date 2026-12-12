@@ -242,3 +242,14 @@ fn Fillz(addr: I64, n: I64) {
         i += 1
     }
 }
+
+fn Syscall4(nr: I64, a: I64, b: I64, c: I64, d: I64) -> I64 {
+    unsafe { Unsafe.Asm<I64>("syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},~{rcx},~{r11},~{memory}", nr, a, b, c, d) }
+}
+
+// The end of the heap of the program: Brk(0) is where it is now, Brk(x) moves it to x and returns the new end.
+fn Brk(addr: I64) -> I64 { Syscall(12, addr, 0, 0) }
+
+// New zeroed memory of `len` bytes (read and write), or a negative error number.
+fn Mmap(len: I64) -> I64 { Syscall4(9, 0, len, 3, 0x22) }
+fn Munmap(addr: I64, len: I64) -> I64 { Syscall(11, addr, len, 0) }

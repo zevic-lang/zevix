@@ -1,0 +1,40 @@
+module Memtest
+
+// Checks brk and mmap, and that fork gives the child its own copy of the memory.
+import User.Sys as Sys
+
+fn check(name: String, ok: Bool) -> Bool {
+    Sys.Print(1, if (ok) { "ok   " } else { "FAIL " })
+    Sys.Print(1, name)
+    Sys.Print(1, "\n")
+    ok
+}
+
+fn Run(argc: I64, argv: I64) -> I64 {
+    mut bad: I64 = 0
+    let start: I64 = Sys.Brk(0)
+    let moved: I64 = Sys.Brk(start + 10000)
+    if (!check("brk grows", moved == start + 10000)) { bad += 1 }
+    Sys.Wr64(start + 9992, 1234)
+    if (!check("brk memory works", Sys.Rd64(start + 9992) == 1234 && Sys.Rd64(start) == 0)) { bad += 1 }
+    let back: I64 = Sys.Brk(start)
+    if (!check("brk shrinks", back == start)) { bad += 1 }
+    let m: I64 = Sys.Mmap(100000)
+    if (!check("mmap", m > 0)) { bad += 1 }
+    Sys.Wr64(m + 99000, 77)
+    if (!check("mmap memory works", Sys.Rd64(m + 99000) == 77 && Sys.Rd64(m) == 0)) { bad += 1 }
+    // fork: the child changes its copy, the parent keeps its value
+    let pid: I64 = Sys.Fork()
+    if (pid == 0) {
+        Sys.Wr64(m + 99000, 5)
+        Sys.Exit(0)
+    }
+    let _: I64 = Sys.Wait4(pid, 0, 0)
+    if (!check("fork copies memory", Sys.Rd64(m + 99000) == 77)) { bad += 1 }
+    if (!check("munmap", Sys.Munmap(m, 100000) == 0)) { bad += 1 }
+    bad
+}
+
+export "C" fn umain(argc: CLongLong, argv: CLongLong) -> CLongLong {
+    Run(argc.ToI64(), argv.ToI64()).ToCLongLong()
+}
