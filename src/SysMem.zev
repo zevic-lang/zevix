@@ -1,0 +1,81 @@
+module Kernel.SysMem
+
+// The system calls on the memory of a process: brk (the heap after the program) and anonymous mmap/munmap.
+// New pages are zeroed.
+
+import Kernel.Errno as Errno
+import Kernel.Pmm as Pmm
+import Kernel.Proc as Proc
+import Kernel.Sched as Sched
+import Kernel.Vmm as Vmm
+
+let HeapLimit: I64 = 0x200000000000 // where mmap starts: brk may not reach it
+
+fn up(x: I64) -> I64 {
+    (x + 4095) & -4096
+}
+
+// Maps zeroed pages at [from, to). On a failure nothing is left mapped.
+fn mapRange(space: I64, from: I64, to: I64, flags: I64) -> Bool {
+    mut a: I64 = from
+    while (a < to) {
+        let phys: I64 = Pmm.Alloc()
+        if (phys == 0 || !Vmm.MapPage(space, a, phys, flags)) {
+            if (phys != 0) { Pmm.Free(phys) }
+            unmapRange(space, from, a)
+            return false
+        }
+        a += 4096
+    }
+    true
+}
+
+fn unmapRange(space: I64, from: I64, to: I64) {
+    mut a: I64 = from
+    while (a < to) {
+        if (Vmm.Translate(space, a) >= 0) { Vmm.Unmap(space, a, true) }
+        a += 4096
+    }
+}
+
+// brk(addr): the end of the heap. 0, or an address that cannot be used, gives the present end.
+fn Brk(addr: I64) -> I64 {
+    unsafe {
+        let p: *Proc.Proc = Proc.At(Sched.Current())
+        if (addr == 0 || addr < (*p).BrkStart || addr >= HeapLimit) { return (*p).Brk }
+        let oldEnd: I64 = up((*p).Brk)
+        let newEnd: I64 = up(addr)
+        if (newEnd > oldEnd) {
+            if (!mapRange((*p).Space, oldEnd, newEnd, Vmm.User | Vmm.Write | Vmm.NoExec)) { return (*p).Brk }
+        } else if (newEnd < oldEnd) {
+            unmapRange((*p).Space, newEnd, oldEnd)
+        }
+        (*p).Brk = addr
+        addr
+    }
+}
+
+// mmap(addr, len, prot, flags, fd, offset): only anonymous memory (MAP_ANONYMOUS, 0x20); the address is chosen here.
+fn Mmap(len: I64, prot: I64, flags: I64) -> I64 {
+    unsafe {
+        if ((flags & 0x20) == 0) { return 0 - Errno.ENOSYS }
+        if (len <= 0) { return 0 - Errno.EINVAL }
+        let p: *Proc.Proc = Proc.At(Sched.Current())
+        let size: I64 = up(len)
+        mut f: I64 = Vmm.User
+        if ((prot & 2) != 0) { f = f | Vmm.Write }
+        if ((prot & 4) == 0) { f = f | Vmm.NoExec }
+        let base: I64 = (*p).MapTop
+        if (!mapRange((*p).Space, base, base + size, f)) { return 0 - Errno.ENOMEM }
+        (*p).MapTop = base + size
+        base
+    }
+}
+
+fn Munmap(addr: I64, len: I64) -> I64 {
+    unsafe {
+        if ((addr & 4095) != 0 || len <= 0) { return 0 - Errno.EINVAL }
+        unmapRange((*Proc.At(Sched.Current())).Space, addr, addr + up(len))
+        0
+    }
+}
