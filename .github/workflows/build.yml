@@ -1,0 +1,44 @@
+name: build
+
+# Every push and pull request builds the image and boots it in QEMU: the shell must run a pipe and memtest.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # The Zevic that builds the kernel and the programs: a branch, a tag or a commit of zevic-lang/zevic.
+  ZEVIC_REF: v0.11.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld xorriso qemu-system-x86
+
+      - name: Build Zevic
+        run: |
+          git clone --depth 1 --branch "$ZEVIC_REF" https://github.com/zevic-lang/zevic "$RUNNER_TEMP/zevic"
+          make -C "$RUNNER_TEMP/zevic" -j"$(nproc)"
+          echo "$RUNNER_TEMP/zevic/build" >> "$GITHUB_PATH"
+
+      - name: Limine
+        run: zevimg setup
+
+      - name: Build the image
+        run: make
+
+      - name: Boot it
+        run: |
+          out=$(tests/drive.sh "echo abc | wc" "memtest")
+          echo "$out"
+          echo "$out" | grep -q "1 1 4"
+          echo "$out" | grep -q "ok   munmap"
+          ! echo "$out" | grep -q "FAIL"
