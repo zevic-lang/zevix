@@ -10,7 +10,7 @@ tree of files, processes with `fork` and `execve`, pipes, and a shell. Started b
 - GDT, IDT, the timer (100 Hz), a single CPU, round-robin scheduling of processes in ring 3.
 - System calls (Linux numbers): read, write, open, close, stat, fstat, lseek, ioctl, pipe, dup, dup2, nanosleep,
   getpid, getppid, fork, execve, exit, wait4, kill, uname, getcwd, chdir, mkdir, rmdir, unlink, getdents64,
-  clock_gettime, sched_yield.
+  clock_gettime, sched_yield, brk, mmap (anonymous) and munmap.
 - A file system in memory, filled from a tar archive (the initrd); `/dev/console`, `/dev/null`, `/dev/zero`.
 - The terminal on the serial port (COM1) and the PS/2 keyboard, with line editing, Ctrl-C and Ctrl-D.
 - Programs written in Zevic and loaded as ELF files: `init`, `sh` (pipes, `<`, `>`, `>>`, `cd`), `ls`, `cat`,
@@ -18,7 +18,7 @@ tree of files, processes with `fork` and `execve`, pipes, and a shell. Started b
 
 ## What does not exist yet
 
-A framebuffer console, a disk driver or a real file system, `mmap`/`brk`, signals (only `kill` that ends a
+A framebuffer console, a disk driver or a real file system, file-backed `mmap`, signals (only `kill` that ends a
 process), more than one CPU, networking, users and permissions.
 
 ## Build and run
