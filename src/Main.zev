@@ -5,6 +5,7 @@ module Kernel
 import Zevic.Unsafe
 import Kernel.Dev as Dev
 import Kernel.Exec as Exec
+import Kernel.Fb as Fb
 import Kernel.Gdt as Gdt
 import Kernel.Heap as Heap
 import Kernel.Hw as Hw
@@ -42,6 +43,7 @@ export "C" fn kmain() {
     Syscall.Init()
     Sched.Init()
     Vfs.Init()
+    Fb.Init()
     Tty.Init()
     let dev: I64 = Vfs.Mkdir(Vfs.Root(), Str.FromLit("dev"), 0x1ED)
     let _: I64 = Vfs.Mknod(dev, Str.FromLit("console"), Dev.Console, 0x1B6)

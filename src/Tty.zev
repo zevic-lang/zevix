@@ -6,6 +6,7 @@ module Kernel.Tty
 import Kernel.Heap as Heap
 import Kernel.Hw as Hw
 import Kernel.Exit as Exit
+import Kernel.Fb as Fb
 import Kernel.Sched as Sched
 import Kernel.Serial as Serial
 import Kernel.State as State
@@ -33,6 +34,7 @@ fn Init() {
 fn Put(c: I64) {
     if (c == 10) { Serial.PutChar(13) }
     Serial.PutChar(c)
+    Fb.PutChar(c)
 }
 
 fn Write(buf: I64, len: I64) {

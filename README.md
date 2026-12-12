@@ -12,13 +12,13 @@ tree of files, processes with `fork` and `execve`, pipes, and a shell. Started b
   getpid, getppid, fork, execve, exit, wait4, kill, uname, getcwd, chdir, mkdir, rmdir, unlink, getdents64,
   clock_gettime, sched_yield, brk, mmap (anonymous) and munmap.
 - A file system in memory, filled from a tar archive (the initrd); `/dev/console`, `/dev/null`, `/dev/zero`.
-- The terminal on the serial port (COM1) and the PS/2 keyboard, with line editing, Ctrl-C and Ctrl-D.
+- The terminal on the screen (the framebuffer of Limine, 8x8 font at double size), the serial port (COM1) and the PS/2 keyboard, with line editing, Ctrl-C and Ctrl-D.
 - Programs written in Zevic and loaded as ELF files: `init`, `sh` (pipes, `<`, `>`, `>>`, `cd`), `ls`, `cat`,
   `echo`, `wc`, `mkdir`, `rm`, `touch`, `pwd`, `uname`, `kill`, `sleep`, `true`, `false`.
 
 ## What does not exist yet
 
-A framebuffer console, a disk driver or a real file system, file-backed `mmap`, signals (only `kill` that ends a
+A disk driver or a real file system, file-backed `mmap`, signals (only `kill` that ends a
 process), more than one CPU, networking, users and permissions.
 
 ## Build and run
