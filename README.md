@@ -27,10 +27,16 @@ You need Zevic 0.11 (`zevpm`, `zevicc`), `xorriso`, QEMU, and Limine (`zevimg se
 
     make            # build/Zevix.iso
     make run        # boots it in QEMU; the terminal is the serial port of your console
-    python3 tests/drive.py "ls /bin" "echo hi | wc"   # boots, types the lines, prints what the system said
+    tests/drive.sh "ls /bin" "echo hi | wc"   # boots, types the lines, prints what the system said
 
 ## Layout
 
 - `src/` the kernel, `native/boot.S` the entry code, interrupt stubs and the system call entry.
 - `user/` the library (`user/lib/Sys.zev`), the start code and linker script, and the programs in `user/bin/`.
 - `tools/` the ISO and the initrd are made here.
+
+## Direction
+
+Zevix is built with Zevic, which uses LLVM today. In the future the main backend of Zevic will be
+[Raicho](https://github.com/raicho-ir/raicho) (`raicho-ir`/`raicho`) instead of LLVM, and Zevix will follow
+(it is the first freestanding target to try on it).
